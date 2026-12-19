@@ -1,0 +1,13 @@
+{
+  "name": "mgy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CLI and OpenCode TUI integrations for Multigravity (mgy) / Antigravity CLI sessions",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "mgy-cli": "node packages/mgy-cli/bin/mgy-cli"
+  }
+}
