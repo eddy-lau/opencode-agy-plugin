@@ -1,7 +1,8 @@
 // @bun
 // src/tui.tsx
-import { createComponent as _$createComponent7 } from "@opentui/solid";
+import { createComponent as _$createComponent8 } from "@opentui/solid";
 import { Plugin } from "@opencode/plugin/tui";
+import { Show as Show8, createSignal as createSignal6 } from "solid-js";
 
 // src/rpc.ts
 function formatRpcError(err) {
@@ -269,6 +270,45 @@ var SessionSummarySchema = {
     "lastModifiedTime",
     "paths"
   ],
+  additionalProperties: false
+};
+var TrafficEntrySchema = {
+  type: "object",
+  properties: {
+    seq: { type: "number" },
+    timestamp: { type: "string" },
+    layer: { type: "string", enum: ["gateway", "aisdk"] },
+    direction: { type: "string", enum: ["out", "in", "event"] },
+    kind: {
+      type: "string",
+      enum: [
+        "http.request",
+        "http.response",
+        "ws.open",
+        "ws.frame",
+        "ws.send",
+        "ws.close",
+        "ws.error",
+        "aisdk.prompt",
+        "aisdk.stream",
+        "aisdk.finish"
+      ]
+    },
+    method: { type: "string" },
+    target: { type: "string" },
+    summary: { type: "string" },
+    sessionID: { type: "string" },
+    cascadeId: { type: "string" },
+    status: { type: "number" },
+    durationMs: { type: "number" },
+    isError: { type: "boolean" },
+    isNoise: { type: "boolean" },
+    bytes: { type: "number" },
+    truncated: { type: "boolean" },
+    headers: { type: "object", additionalProperties: { type: "string" } },
+    payload: { type: "string" }
+  },
+  required: ["seq", "timestamp", "layer", "direction", "kind", "target", "summary", "isNoise", "bytes", "payload"],
   additionalProperties: false
 };
 var MgyRpc = {
@@ -696,6 +736,89 @@ var MgyRpc = {
         additionalProperties: false
       },
       errors: CommonErrors
+    },
+    trafficList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          sinceSeq: { type: "number" },
+          limit: { type: "number" },
+          includeNoise: { type: "boolean" },
+          layer: { type: "string", enum: ["all", "gateway", "aisdk"] }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          entries: { type: "array", items: TrafficEntrySchema },
+          boundCascadeId: { type: "string" },
+          totalBuffered: { type: "number" }
+        },
+        required: ["entries", "totalBuffered"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    trafficSubscribe: {
+      input: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" }
+        },
+        required: ["clientId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          leaseMs: { type: "number" }
+        },
+        required: ["ok", "leaseMs"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    trafficUnsubscribe: {
+      input: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" }
+        },
+        required: ["clientId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" }
+        },
+        required: ["ok"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    trafficClear: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          cleared: { type: "number" }
+        },
+        required: ["cleared"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
     }
   },
   events: {
@@ -790,6 +913,26 @@ var MgyRpc = {
         required: ["globalEnabled", "effective"],
         additionalProperties: false
       }
+    },
+    "traffic.entry": {
+      schema: {
+        type: "object",
+        properties: {
+          entry: TrafficEntrySchema
+        },
+        required: ["entry"],
+        additionalProperties: false
+      }
+    },
+    "traffic.cleared": {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" }
+        },
+        additionalProperties: false
+      }
     }
   }
 };
@@ -845,6 +988,10 @@ function createTypedMgyRpc(client, getLocation) {
     sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
     autoApproveGet: (input = {}) => raw.autoApproveGet(input, opts()),
     autoApproveSet: (input) => raw.autoApproveSet(input, opts()),
+    trafficList: (input = {}) => raw.trafficList(input, opts()),
+    trafficSubscribe: (input) => raw.trafficSubscribe(input, opts()),
+    trafficUnsubscribe: (input) => raw.trafficUnsubscribe(input, opts()),
+    trafficClear: (input = {}) => raw.trafficClear(input, opts()),
     on(name, handler) {
       return raw.events.on(name, (event) => handler(event));
     }
@@ -2840,12 +2987,12 @@ function MgySidebarSlot(props) {
       },
       get fallback() {
         return (() => {
-          var _el$1 = _$createElement5("box"), _el$10 = _$createElement5("text");
-          _$insertNode5(_el$1, _el$10);
-          _$setProp5(_el$1, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
-          _$insertNode5(_el$10, _$createTextNode5(`/mgy to attach \xB7 /mgy-board`));
-          _$effect5((_$p) => _$setProp5(_el$10, "fg", context.theme.text.faint, _$p));
-          return _el$1;
+          var _el$12 = _$createElement5("box"), _el$13 = _$createElement5("text");
+          _$insertNode5(_el$12, _el$13);
+          _$setProp5(_el$12, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
+          _$insertNode5(_el$13, _$createTextNode5(`/mgy to attach \xB7 /mgy-board`));
+          _$effect5((_$p) => _$setProp5(_el$13, "fg", context.theme.text.faint, _$p));
+          return _el$12;
         })();
       },
       get children() {
@@ -2854,12 +3001,12 @@ function MgySidebarSlot(props) {
             return autoState()?.cascadeId;
           },
           children: (cid) => (() => {
-            var _el$12 = _$createElement5("box"), _el$13 = _$createElement5("text");
-            _$insertNode5(_el$12, _el$13);
-            _$setProp5(_el$12, "onMouseDown", () => void copyAttachCmd());
-            _$insert5(_el$13, () => `cascade ${cid().slice(0, 8)} (click to copy)`);
-            _$effect5((_$p) => _$setProp5(_el$13, "fg", context.theme.text.muted, _$p));
-            return _el$12;
+            var _el$15 = _$createElement5("box"), _el$16 = _$createElement5("text");
+            _$insertNode5(_el$15, _el$16);
+            _$setProp5(_el$15, "onMouseDown", () => void copyAttachCmd());
+            _$insert5(_el$16, () => `cascade ${cid().slice(0, 8)} (click to copy)`);
+            _$effect5((_$p) => _$setProp5(_el$16, "fg", context.theme.text.muted, _$p));
+            return _el$15;
           })()
         }), (() => {
           var _el$6 = _$createElement5("box"), _el$7 = _$createElement5("text");
@@ -2878,6 +3025,13 @@ function MgySidebarSlot(props) {
           _$insertNode5(_el$9, _$createTextNode5(`open /mgy-board`));
           _$effect5((_$p) => _$setProp5(_el$9, "fg", context.theme.text.faint, _$p));
           return _el$8;
+        })(), (() => {
+          var _el$1 = _$createElement5("box"), _el$10 = _$createElement5("text");
+          _$insertNode5(_el$1, _el$10);
+          _$setProp5(_el$1, "onMouseDown", () => context.keymap.dispatch("mgy.traffic"));
+          _$insertNode5(_el$10, _$createTextNode5(`open /mgy-traffic`));
+          _$effect5((_$p) => _$setProp5(_el$10, "fg", context.theme.text.faint, _$p));
+          return _el$1;
         })()];
       }
     }), null);
@@ -2923,14 +3077,14 @@ function MgyHomeFooterSlot() {
       return summaryText();
     },
     get children() {
-      var _el$14 = _$createElement5("box"), _el$15 = _$createElement5("text");
-      _$insertNode5(_el$14, _el$15);
-      _$setProp5(_el$14, "flexShrink", 0);
-      _$setProp5(_el$14, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
-      _$setProp5(_el$15, "wrapMode", "none");
-      _$insert5(_el$15, () => ` \xB7 ${summaryText()}`);
-      _$effect5((_$p) => _$setProp5(_el$15, "fg", fg(), _$p));
-      return _el$14;
+      var _el$17 = _$createElement5("box"), _el$18 = _$createElement5("text");
+      _$insertNode5(_el$17, _el$18);
+      _$setProp5(_el$17, "flexShrink", 0);
+      _$setProp5(_el$17, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
+      _$setProp5(_el$18, "wrapMode", "none");
+      _$insert5(_el$18, () => ` \xB7 ${summaryText()}`);
+      _$effect5((_$p) => _$setProp5(_el$18, "fg", fg(), _$p));
+      return _el$17;
     }
   });
 }
@@ -4223,9 +4377,901 @@ function MgyApp(props) {
   })();
 }
 
+// src/ui/TrafficPane.tsx
+import { use as _$use4 } from "@opentui/solid";
+import { createComponent as _$createComponent7 } from "@opentui/solid";
+import { effect as _$effect7 } from "@opentui/solid";
+import { createTextNode as _$createTextNode7 } from "@opentui/solid";
+import { insertNode as _$insertNode7 } from "@opentui/solid";
+import { memo as _$memo7 } from "@opentui/solid";
+import { insert as _$insert7 } from "@opentui/solid";
+import { setProp as _$setProp7 } from "@opentui/solid";
+import { createElement as _$createElement7 } from "@opentui/solid";
+import { usePlugin as usePlugin7 } from "@opencode/plugin/tui";
+import { For as For5, Show as Show7, createEffect as createEffect6, createMemo as createMemo3, createSignal as createSignal5, onCleanup as onCleanup3, onMount as onMount3 } from "solid-js";
+var SUBSCRIBE_HEARTBEAT_MS = 25000;
+var MAX_CLIENT_ENTRIES = 300;
+var WIDE_PANEL_BREAKPOINT = 100;
+function formatClock(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()))
+    return iso.slice(11, 19) || "--:--:--";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0)
+    return "0B";
+  if (bytes >= 1048576)
+    return `${(bytes / 1048576).toFixed(1)}MB`;
+  if (bytes >= 1024)
+    return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${bytes}B`;
+}
+function directionBadge(entry) {
+  if (entry.layer === "gateway") {
+    if (entry.direction === "out")
+      return "\u2192 agy";
+    if (entry.direction === "in")
+      return "\u2190 agy";
+    return "\u2022 ws ";
+  }
+  if (entry.direction === "in")
+    return "\u2190 oc ";
+  if (entry.direction === "out")
+    return "\u2192 oc ";
+  return "\u2022 sdk";
+}
+function formatRawPayload(payload, pretty) {
+  if (!payload)
+    return "(empty payload)";
+  try {
+    const parsed = JSON.parse(payload);
+    return pretty ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed);
+  } catch {
+    return payload;
+  }
+}
+function TrafficPane(props) {
+  const context = usePlugin7();
+  const rpc = createTypedMgyRpc(context.client, () => context.location ?? context.data.location.default());
+  const clientId = `mgy-traffic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const [scope, setScope] = createSignal5("session");
+  const [layer, setLayer] = createSignal5("all");
+  const [includeNoise, setIncludeNoise] = createSignal5(false);
+  const [prettyJson, setPrettyJson] = createSignal5(true);
+  const [showHeaders, setShowHeaders] = createSignal5(false);
+  const [autoFollow, setAutoFollow] = createSignal5(true);
+  const [subFocus, setSubFocus] = createSignal5("list");
+  const [entries, setEntries] = createSignal5([]);
+  const [boundCascadeId, setBoundCascadeId] = createSignal5("");
+  const [totalBuffered, setTotalBuffered] = createSignal5(0);
+  const [selectedSeq, setSelectedSeq] = createSignal5(null);
+  const [loading, setLoading] = createSignal5(false);
+  const [error, setError] = createSignal5("");
+  let listScrollRef;
+  let rawScrollRef;
+  let lastAppliedPresetVersion = -1;
+  let loadSeq = 0;
+  const isWide = () => props.panel.width >= WIDE_PANEL_BREAKPOINT;
+  const listWidth = () => isWide() ? Math.min(54, Math.max(34, Math.floor(props.panel.width * 0.38))) : props.panel.width;
+  const selectedEntry = createMemo3(() => {
+    const list = entries();
+    if (list.length === 0)
+      return;
+    const target = selectedSeq();
+    if (target !== null) {
+      const found = list.find((e) => e.seq === target);
+      if (found)
+        return found;
+    }
+    return list[list.length - 1];
+  });
+  const selectedIndex = createMemo3(() => {
+    const list = entries();
+    const current = selectedEntry();
+    if (!current)
+      return -1;
+    return list.findIndex((e) => e.seq === current.seq);
+  });
+  const formattedPayload = createMemo3(() => {
+    const cur = selectedEntry();
+    if (!cur)
+      return "";
+    return formatRawPayload(cur.payload, prettyJson());
+  });
+  const matchesCurrentFilter = (entry) => {
+    if (!includeNoise() && entry.isNoise)
+      return false;
+    const activeLayer = layer();
+    if (activeLayer !== "all" && entry.layer !== activeLayer)
+      return false;
+    if (scope() === "session") {
+      const sid = props.panel.sessionID;
+      const cid = boundCascadeId();
+      const matchSession = Boolean(sid && entry.sessionID === sid);
+      const matchCascade = Boolean(cid && entry.cascadeId === cid);
+      if (!matchSession && !matchCascade)
+        return false;
+    }
+    return true;
+  };
+  const entryColor = (entry) => {
+    if (entry.isError)
+      return context.theme.text.feedback.error.base;
+    if (entry.isNoise)
+      return context.theme.text.faint;
+    if (entry.layer === "gateway") {
+      if (entry.direction === "out")
+        return context.theme.text.action.primary.base;
+      if (entry.direction === "in")
+        return context.theme.text.feedback.success.base;
+      return context.theme.text.muted;
+    }
+    if (entry.direction === "in")
+      return context.theme.text.feedback.warning.base;
+    if (entry.direction === "out")
+      return context.theme.text.feedback.info.base;
+    return context.theme.text.muted;
+  };
+  const scrollListToBottom = () => {
+    queueMicrotask(() => {
+      listScrollRef?.scrollBy(Number.MAX_SAFE_INTEGER);
+    });
+  };
+  const loadEntries = async () => {
+    const ticket = ++loadSeq;
+    setLoading(true);
+    setError("");
+    try {
+      const currentScope = scope();
+      const sid = props.panel.sessionID;
+      const res = await rpc.trafficList({
+        ...currentScope === "session" && sid ? {
+          sessionID: sid
+        } : {},
+        includeNoise: includeNoise(),
+        layer: layer(),
+        limit: MAX_CLIENT_ENTRIES
+      });
+      if (ticket !== loadSeq)
+        return;
+      if (currentScope === "session") {
+        setBoundCascadeId(res.boundCascadeId ?? "");
+      }
+      setTotalBuffered(res.totalBuffered);
+      setEntries(res.entries);
+      if (res.entries.length === 0) {
+        setSelectedSeq(null);
+      } else if (autoFollow()) {
+        setSelectedSeq(res.entries[res.entries.length - 1].seq);
+        scrollListToBottom();
+      } else {
+        const cur = selectedSeq();
+        if (cur === null || !res.entries.some((e) => e.seq === cur)) {
+          setSelectedSeq(res.entries[res.entries.length - 1].seq);
+        }
+      }
+    } catch (err) {
+      if (ticket !== loadSeq)
+        return;
+      setError(formatRpcError(err));
+    } finally {
+      if (ticket === loadSeq)
+        setLoading(false);
+    }
+  };
+  createEffect6(() => {
+    const p = props.preset();
+    if (p.version === lastAppliedPresetVersion)
+      return;
+    lastAppliedPresetVersion = p.version;
+    if (p.scope)
+      setScope(p.scope);
+    if (p.layer)
+      setLayer(p.layer);
+    if (typeof p.includeNoise === "boolean")
+      setIncludeNoise(p.includeNoise);
+  });
+  createEffect6(() => {
+    props.panel.sessionID;
+    scope();
+    layer();
+    includeNoise();
+    loadEntries();
+  });
+  const moveSelection = (delta) => {
+    const list = entries();
+    if (list.length === 0)
+      return;
+    const curIdx = selectedIndex();
+    const base = curIdx < 0 ? list.length - 1 : curIdx;
+    const nextIdx = Math.max(0, Math.min(list.length - 1, base + delta));
+    const next = list[nextIdx];
+    if (!next)
+      return;
+    setSelectedSeq(next.seq);
+    setAutoFollow(nextIdx === list.length - 1);
+    rawScrollRef?.scrollTo(0);
+  };
+  const jumpLatest = () => {
+    const list = entries();
+    setAutoFollow(true);
+    if (list.length > 0) {
+      setSelectedSeq(list[list.length - 1].seq);
+      rawScrollRef?.scrollTo(0);
+    }
+    scrollListToBottom();
+  };
+  const handleClear = async () => {
+    try {
+      const sid = props.panel.sessionID;
+      const isSession = scope() === "session";
+      await rpc.trafficClear(isSession && sid ? {
+        sessionID: sid
+      } : {});
+      setEntries([]);
+      setSelectedSeq(null);
+      context.ui.toast.show({
+        title: "Multigravity traffic",
+        message: isSession ? "Cleared session traffic" : "Cleared all buffered traffic",
+        variant: "info",
+        duration: 2000
+      });
+    } catch (err) {
+      context.ui.toast.show({
+        title: "Multigravity traffic",
+        message: formatRpcError(err),
+        variant: "error"
+      });
+    }
+  };
+  const handleCopy = async () => {
+    const cur = selectedEntry();
+    if (!cur)
+      return;
+    const text = formatRawPayload(cur.payload, prettyJson());
+    const ok = await copyToClipboard(text);
+    context.ui.toast.show({
+      title: "Multigravity traffic",
+      message: ok ? `Copied #${cur.seq} raw payload (${formatBytes(cur.bytes)})` : "Clipboard copy failed",
+      variant: ok ? "success" : "warning",
+      duration: 2200
+    });
+  };
+  const cycleLayer = () => {
+    setLayer((cur) => cur === "all" ? "gateway" : cur === "gateway" ? "aisdk" : "all");
+  };
+  onMount3(() => {
+    rpc.trafficSubscribe({
+      clientId
+    }).catch(() => {});
+    const hb = setInterval(() => {
+      rpc.trafficSubscribe({
+        clientId
+      }).catch(() => {});
+    }, SUBSCRIBE_HEARTBEAT_MS);
+    hb.unref?.();
+    const unsubEntry = rpc.on("traffic.entry", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const incoming = event.data?.entry;
+      if (!incoming)
+        return;
+      if (incoming.sessionID && incoming.sessionID === props.panel.sessionID && incoming.cascadeId) {
+        if (boundCascadeId() !== incoming.cascadeId) {
+          setBoundCascadeId(incoming.cascadeId);
+        }
+      }
+      setTotalBuffered((n) => Math.min(MAX_CLIENT_ENTRIES, n + 1));
+      if (!matchesCurrentFilter(incoming))
+        return;
+      setEntries((prev) => {
+        if (prev.some((e) => e.seq === incoming.seq))
+          return prev;
+        const next = [...prev, incoming];
+        return next.length > MAX_CLIENT_ENTRIES ? next.slice(next.length - MAX_CLIENT_ENTRIES) : next;
+      });
+      if (autoFollow()) {
+        setSelectedSeq(incoming.seq);
+        rawScrollRef?.scrollTo(0);
+        scrollListToBottom();
+      }
+    });
+    const unsubCleared = rpc.on("traffic.cleared", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const payload = event.data || {};
+      const sid = props.panel.sessionID;
+      const cid = boundCascadeId();
+      if (!payload.sessionID && !payload.cascadeId) {
+        setEntries([]);
+        setSelectedSeq(null);
+        setTotalBuffered(0);
+        return;
+      }
+      if (scope() === "all" || payload.sessionID && payload.sessionID === sid || payload.cascadeId && payload.cascadeId === cid) {
+        loadEntries();
+      }
+    });
+    const unsubAuto = rpc.on("autoApprove.updated", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const data = event.data;
+      if (data.sessionID === props.panel.sessionID && data.cascadeId && data.cascadeId !== boundCascadeId()) {
+        setBoundCascadeId(data.cascadeId);
+        if (scope() === "session")
+          loadEntries();
+      }
+    });
+    onCleanup3(() => {
+      clearInterval(hb);
+      unsubEntry();
+      unsubCleared();
+      unsubAuto();
+      rpc.trafficUnsubscribe({
+        clientId
+      }).catch(() => {});
+    });
+  });
+  context.keymap.layer(() => ({
+    mode: "global",
+    priority: 25,
+    enabled: () => props.panel.focused,
+    commands: [{
+      id: "mgy.traffic.down",
+      bind: "j",
+      run: () => {
+        if (subFocus() === "raw")
+          rawScrollRef?.scrollBy(4);
+        else
+          moveSelection(1);
+      }
+    }, {
+      id: "mgy.traffic.down.arrow",
+      bind: "down",
+      run: () => {
+        if (subFocus() === "raw")
+          rawScrollRef?.scrollBy(4);
+        else
+          moveSelection(1);
+      }
+    }, {
+      id: "mgy.traffic.up",
+      bind: "k",
+      run: () => {
+        if (subFocus() === "raw")
+          rawScrollRef?.scrollBy(-4);
+        else
+          moveSelection(-1);
+      }
+    }, {
+      id: "mgy.traffic.up.arrow",
+      bind: "up",
+      run: () => {
+        if (subFocus() === "raw")
+          rawScrollRef?.scrollBy(-4);
+        else
+          moveSelection(-1);
+      }
+    }, {
+      id: "mgy.traffic.raw.down",
+      bind: "shift+j",
+      run: () => rawScrollRef?.scrollBy(8)
+    }, {
+      id: "mgy.traffic.raw.up",
+      bind: "shift+k",
+      run: () => rawScrollRef?.scrollBy(-8)
+    }, {
+      id: "mgy.traffic.pgdn",
+      bind: "pagedown",
+      run: () => {
+        if (subFocus() === "list")
+          listScrollRef?.scrollBy(1, "viewport");
+        else
+          rawScrollRef?.scrollBy(1, "viewport");
+      }
+    }, {
+      id: "mgy.traffic.pgup",
+      bind: "pageup",
+      run: () => {
+        if (subFocus() === "list")
+          listScrollRef?.scrollBy(-1, "viewport");
+        else
+          rawScrollRef?.scrollBy(-1, "viewport");
+      }
+    }, {
+      id: "mgy.traffic.top",
+      bind: "g",
+      run: () => {
+        if (subFocus() === "raw") {
+          rawScrollRef?.scrollTo(0);
+        } else {
+          const list = entries();
+          if (list.length > 0) {
+            setAutoFollow(false);
+            setSelectedSeq(list[0].seq);
+            listScrollRef?.scrollTo(0);
+            rawScrollRef?.scrollTo(0);
+          }
+        }
+      }
+    }, {
+      id: "mgy.traffic.bottom",
+      bind: "shift+g",
+      run: () => {
+        if (subFocus() === "raw") {
+          rawScrollRef?.scrollBy(Number.MAX_SAFE_INTEGER);
+        } else {
+          jumpLatest();
+        }
+      }
+    }, {
+      id: "mgy.traffic.switch-pane",
+      bind: "tab",
+      run: () => setSubFocus((z) => z === "list" ? "raw" : "list")
+    }, {
+      id: "mgy.traffic.scope",
+      bind: "a",
+      run: () => setScope((s) => s === "session" ? "all" : "session")
+    }, {
+      id: "mgy.traffic.layer",
+      bind: "l",
+      run: () => cycleLayer()
+    }, {
+      id: "mgy.traffic.noise",
+      bind: "n",
+      run: () => setIncludeNoise((v) => !v)
+    }, {
+      id: "mgy.traffic.format",
+      bind: "r",
+      run: () => setPrettyJson((v) => !v)
+    }, {
+      id: "mgy.traffic.headers",
+      bind: "h",
+      run: () => setShowHeaders((v) => !v)
+    }, {
+      id: "mgy.traffic.copy",
+      bind: "y",
+      run: () => void handleCopy()
+    }, {
+      id: "mgy.traffic.clear",
+      bind: "c",
+      run: () => void handleClear()
+    }, {
+      id: "mgy.traffic.fullscreen",
+      bind: "f",
+      run: () => props.panel.toggleFullscreen()
+    }, {
+      id: "mgy.traffic.close",
+      bind: "escape",
+      run: () => props.panel.close()
+    }]
+  }));
+  const headerTitle = () => {
+    if (scope() === "all")
+      return "mgy traffic \xB7 all";
+    const cid = boundCascadeId();
+    return cid ? `mgy traffic \xB7 ${cid.slice(0, 8)}` : "mgy traffic \xB7 session";
+  };
+  const rawMetaLine = () => {
+    const cur = selectedEntry();
+    if (!cur)
+      return "";
+    const parts = [`#${cur.seq}`, directionBadge(cur).trim(), cur.kind];
+    if (cur.method)
+      parts.push(cur.method);
+    parts.push(cur.target);
+    if (typeof cur.status === "number")
+      parts.push(`${cur.status}`);
+    if (typeof cur.durationMs === "number")
+      parts.push(`${cur.durationMs}ms`);
+    parts.push(formatBytes(cur.bytes));
+    if (cur.truncated)
+      parts.push("TRUNCATED");
+    return parts.join(" \xB7 ");
+  };
+  const rawIdLine = () => {
+    const cur = selectedEntry();
+    if (!cur)
+      return "";
+    const parts = [formatClock(cur.timestamp)];
+    if (cur.cascadeId)
+      parts.push(`cas:${cur.cascadeId.slice(0, 8)}`);
+    if (cur.sessionID)
+      parts.push(`ses:${cur.sessionID.slice(0, 12)}`);
+    if (cur.isNoise)
+      parts.push("noise");
+    return parts.join(" \xB7 ");
+  };
+  const headerEntries = createMemo3(() => {
+    const cur = selectedEntry();
+    if (!cur?.headers)
+      return [];
+    return Object.entries(cur.headers);
+  });
+  return (() => {
+    var _el$ = _$createElement7("box"), _el$2 = _$createElement7("box"), _el$3 = _$createElement7("box"), _el$4 = _$createElement7("text"), _el$5 = _$createElement7("box"), _el$6 = _$createElement7("text"), _el$7 = _$createElement7("text"), _el$8 = _$createElement7("text"), _el$0 = _$createElement7("box"), _el$1 = _$createElement7("box"), _el$10 = _$createElement7("text"), _el$11 = _$createElement7("text"), _el$12 = _$createElement7("text"), _el$13 = _$createElement7("box"), _el$14 = _$createElement7("text"), _el$15 = _$createElement7("text"), _el$17 = _$createElement7("box"), _el$18 = _$createElement7("box"), _el$22 = _$createElement7("box"), _el$23 = _$createElement7("box"), _el$24 = _$createElement7("text");
+    _$insertNode7(_el$, _el$2);
+    _$insertNode7(_el$, _el$17);
+    _$insertNode7(_el$, _el$23);
+    _$setProp7(_el$, "flexDirection", "column");
+    _$setProp7(_el$, "width", "100%");
+    _$setProp7(_el$, "height", "100%");
+    _$setProp7(_el$, "onMouseDown", () => props.panel.focus());
+    _$insertNode7(_el$2, _el$3);
+    _$insertNode7(_el$2, _el$0);
+    _$setProp7(_el$2, "flexDirection", "column");
+    _$setProp7(_el$2, "flexShrink", 0);
+    _$setProp7(_el$2, "width", "100%");
+    _$setProp7(_el$2, "paddingLeft", 1);
+    _$setProp7(_el$2, "paddingRight", 1);
+    _$setProp7(_el$2, "border", true);
+    _$insertNode7(_el$3, _el$4);
+    _$insertNode7(_el$3, _el$5);
+    _$setProp7(_el$3, "flexDirection", "row");
+    _$setProp7(_el$3, "justifyContent", "space-between");
+    _$setProp7(_el$3, "width", "100%");
+    _$setProp7(_el$4, "wrapMode", "none");
+    _$insert7(_el$4, () => truncate(headerTitle(), Math.max(16, props.panel.width - 20)));
+    _$insertNode7(_el$5, _el$6);
+    _$insertNode7(_el$5, _el$7);
+    _$insertNode7(_el$5, _el$8);
+    _$setProp7(_el$5, "flexDirection", "row");
+    _$setProp7(_el$5, "gap", 1);
+    _$setProp7(_el$5, "flexShrink", 0);
+    _$setProp7(_el$6, "wrapMode", "none");
+    _$setProp7(_el$6, "onMouseDown", () => jumpLatest());
+    _$insert7(_el$6, () => autoFollow() ? "[LIVE]" : "[PAUSED]");
+    _$setProp7(_el$7, "wrapMode", "none");
+    _$insert7(_el$7, () => `${entries().length}/${totalBuffered()}`);
+    _$insertNode7(_el$8, _$createTextNode7(`[x]`));
+    _$setProp7(_el$8, "wrapMode", "none");
+    _$setProp7(_el$8, "onMouseDown", () => props.panel.close());
+    _$insertNode7(_el$0, _el$1);
+    _$insertNode7(_el$0, _el$13);
+    _$setProp7(_el$0, "flexDirection", "row");
+    _$setProp7(_el$0, "justifyContent", "space-between");
+    _$setProp7(_el$0, "width", "100%");
+    _$insertNode7(_el$1, _el$10);
+    _$insertNode7(_el$1, _el$11);
+    _$insertNode7(_el$1, _el$12);
+    _$setProp7(_el$1, "flexDirection", "row");
+    _$setProp7(_el$1, "gap", 1);
+    _$setProp7(_el$1, "flexShrink", 1);
+    _$setProp7(_el$10, "wrapMode", "none");
+    _$setProp7(_el$10, "onMouseDown", () => setScope((s) => s === "session" ? "all" : "session"));
+    _$insert7(_el$10, () => `[a] ${scope() === "session" ? "ses" : "all"}`);
+    _$setProp7(_el$11, "wrapMode", "none");
+    _$setProp7(_el$11, "onMouseDown", () => cycleLayer());
+    _$insert7(_el$11, () => `[l] ${layer() === "gateway" ? "gw" : layer()}`);
+    _$setProp7(_el$12, "wrapMode", "none");
+    _$setProp7(_el$12, "onMouseDown", () => setIncludeNoise((v) => !v));
+    _$insert7(_el$12, () => `[n] noise:${includeNoise() ? "on" : "off"}`);
+    _$insertNode7(_el$13, _el$14);
+    _$insertNode7(_el$13, _el$15);
+    _$setProp7(_el$13, "flexDirection", "row");
+    _$setProp7(_el$13, "gap", 1);
+    _$setProp7(_el$13, "flexShrink", 0);
+    _$setProp7(_el$14, "wrapMode", "none");
+    _$setProp7(_el$14, "onMouseDown", () => props.panel.toggleFullscreen());
+    _$insert7(_el$14, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
+    _$insertNode7(_el$15, _$createTextNode7(`[c] clr`));
+    _$setProp7(_el$15, "wrapMode", "none");
+    _$setProp7(_el$15, "onMouseDown", () => void handleClear());
+    _$insertNode7(_el$17, _el$18);
+    _$insertNode7(_el$17, _el$22);
+    _$setProp7(_el$17, "flexGrow", 1);
+    _$setProp7(_el$17, "minHeight", 0);
+    _$setProp7(_el$17, "width", "100%");
+    _$setProp7(_el$18, "flexDirection", "column");
+    _$setProp7(_el$18, "minHeight", 6);
+    _$setProp7(_el$18, "flexShrink", 0);
+    _$setProp7(_el$18, "border", true);
+    _$setProp7(_el$18, "onMouseDown", () => {
+      props.panel.focus();
+      setSubFocus("list");
+    });
+    _$insert7(_el$18, _$createComponent7(Show7, {
+      get when() {
+        return error();
+      },
+      get children() {
+        var _el$19 = _$createElement7("box"), _el$20 = _$createElement7("text");
+        _$insertNode7(_el$19, _el$20);
+        _$setProp7(_el$19, "paddingLeft", 1);
+        _$setProp7(_el$19, "paddingRight", 1);
+        _$insert7(_el$20, () => truncate(error(), Math.max(16, listWidth() - 4)));
+        _$effect7((_$p) => _$setProp7(_el$20, "fg", context.theme.text.feedback.error.base, _$p));
+        return _el$19;
+      }
+    }), null);
+    _$insert7(_el$18, _$createComponent7(Show7, {
+      get when() {
+        return entries().length > 0;
+      },
+      get fallback() {
+        return (() => {
+          var _el$25 = _$createElement7("box"), _el$26 = _$createElement7("text"), _el$27 = _$createElement7("text");
+          _$insertNode7(_el$25, _el$26);
+          _$insertNode7(_el$25, _el$27);
+          _$setProp7(_el$25, "flexDirection", "column");
+          _$setProp7(_el$25, "padding", 1);
+          _$setProp7(_el$25, "gap", 1);
+          _$setProp7(_el$25, "flexGrow", 1);
+          _$insert7(_el$26, () => loading() ? "Loading traffic\u2026" : "No raw traffic captured yet.");
+          _$insert7(_el$27, () => scope() === "session" ? "Prompt agy in this session, or press [a] all / [n] noise." : "Send a prompt on any mgy/* session, or press [n] noise.");
+          _$effect7((_p$) => {
+            var _v$21 = context.theme.text.muted, _v$22 = context.theme.text.faint;
+            _v$21 !== _p$.e && (_p$.e = _$setProp7(_el$26, "fg", _v$21, _p$.e));
+            _v$22 !== _p$.t && (_p$.t = _$setProp7(_el$27, "fg", _v$22, _p$.t));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined
+          });
+          return _el$25;
+        })();
+      },
+      get children() {
+        var _el$21 = _$createElement7("scrollbox");
+        var _ref$ = listScrollRef;
+        typeof _ref$ === "function" ? _$use4(_ref$, _el$21) : listScrollRef = _el$21;
+        _$setProp7(_el$21, "width", "100%");
+        _$setProp7(_el$21, "flexGrow", 1);
+        _$setProp7(_el$21, "minHeight", 0);
+        _$insert7(_el$21, _$createComponent7(For5, {
+          get each() {
+            return entries();
+          },
+          children: (entry) => {
+            const isSel = () => selectedEntry()?.seq === entry.seq;
+            const rowWidth = () => Math.max(20, (isWide() ? listWidth() : props.panel.width) - 4);
+            const headline = () => {
+              const marker = isSel() ? "\u25B8" : " ";
+              const badge = directionBadge(entry);
+              const time = formatClock(entry.timestamp);
+              const prefix = `${marker}#${entry.seq} ${time} ${badge} `;
+              return truncate(`${prefix}${entry.summary}`, rowWidth());
+            };
+            return (() => {
+              var _el$28 = _$createElement7("box"), _el$29 = _$createElement7("text");
+              _$insertNode7(_el$28, _el$29);
+              _$setProp7(_el$28, "flexDirection", "column");
+              _$setProp7(_el$28, "width", "100%");
+              _$setProp7(_el$28, "paddingLeft", 1);
+              _$setProp7(_el$28, "paddingRight", 1);
+              _$setProp7(_el$28, "onMouseDown", () => {
+                props.panel.focus();
+                setSubFocus("list");
+                setSelectedSeq(entry.seq);
+                const list = entries();
+                setAutoFollow(list.length > 0 && list[list.length - 1]?.seq === entry.seq);
+                rawScrollRef?.scrollTo(0);
+              });
+              _$setProp7(_el$29, "wrapMode", "none");
+              _$insert7(_el$29, headline);
+              _$effect7((_p$) => {
+                var _v$23 = isSel() ? context.theme.background.raised.high : undefined, _v$24 = entryColor(entry);
+                _v$23 !== _p$.e && (_p$.e = _$setProp7(_el$28, "backgroundColor", _v$23, _p$.e));
+                _v$24 !== _p$.t && (_p$.t = _$setProp7(_el$29, "fg", _v$24, _p$.t));
+                return _p$;
+              }, {
+                e: undefined,
+                t: undefined
+              });
+              return _el$28;
+            })();
+          }
+        }));
+        return _el$21;
+      }
+    }), null);
+    _$setProp7(_el$22, "flexDirection", "column");
+    _$setProp7(_el$22, "flexGrow", 1);
+    _$setProp7(_el$22, "minHeight", 6);
+    _$setProp7(_el$22, "border", true);
+    _$setProp7(_el$22, "onMouseDown", () => {
+      props.panel.focus();
+      setSubFocus("raw");
+    });
+    _$insert7(_el$22, _$createComponent7(Show7, {
+      get when() {
+        return selectedEntry();
+      },
+      get fallback() {
+        return (() => {
+          var _el$30 = _$createElement7("box"), _el$31 = _$createElement7("text");
+          _$insertNode7(_el$30, _el$31);
+          _$setProp7(_el$30, "padding", 1);
+          _$setProp7(_el$30, "flexGrow", 1);
+          _$insertNode7(_el$31, _$createTextNode7(`Select an entry to inspect its raw payload.`));
+          _$effect7((_$p) => _$setProp7(_el$31, "fg", context.theme.text.faint, _$p));
+          return _el$30;
+        })();
+      },
+      children: (cur) => [(() => {
+        var _el$33 = _$createElement7("box"), _el$34 = _$createElement7("box"), _el$35 = _$createElement7("text"), _el$36 = _$createElement7("box"), _el$38 = _$createElement7("text"), _el$39 = _$createElement7("text"), _el$41 = _$createElement7("text");
+        _$insertNode7(_el$33, _el$34);
+        _$insertNode7(_el$33, _el$41);
+        _$setProp7(_el$33, "flexDirection", "column");
+        _$setProp7(_el$33, "flexShrink", 0);
+        _$setProp7(_el$33, "width", "100%");
+        _$setProp7(_el$33, "paddingLeft", 1);
+        _$setProp7(_el$33, "paddingRight", 1);
+        _$insertNode7(_el$34, _el$35);
+        _$insertNode7(_el$34, _el$36);
+        _$setProp7(_el$34, "flexDirection", "row");
+        _$setProp7(_el$34, "justifyContent", "space-between");
+        _$setProp7(_el$34, "width", "100%");
+        _$setProp7(_el$35, "wrapMode", "none");
+        _$insert7(_el$35, () => truncate(rawMetaLine(), Math.max(12, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 26)));
+        _$insertNode7(_el$36, _el$38);
+        _$insertNode7(_el$36, _el$39);
+        _$setProp7(_el$36, "flexDirection", "row");
+        _$setProp7(_el$36, "gap", 1);
+        _$setProp7(_el$36, "flexShrink", 0);
+        _$insert7(_el$36, _$createComponent7(Show7, {
+          get when() {
+            return headerEntries().length > 0;
+          },
+          get children() {
+            var _el$37 = _$createElement7("text");
+            _$setProp7(_el$37, "wrapMode", "none");
+            _$setProp7(_el$37, "onMouseDown", () => setShowHeaders((v) => !v));
+            _$insert7(_el$37, () => `[h] hdr(${headerEntries().length})`);
+            _$effect7((_$p) => _$setProp7(_el$37, "fg", showHeaders() ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
+            return _el$37;
+          }
+        }), _el$38);
+        _$setProp7(_el$38, "wrapMode", "none");
+        _$setProp7(_el$38, "onMouseDown", () => setPrettyJson((v) => !v));
+        _$insert7(_el$38, () => prettyJson() ? "[r] pretty" : "[r] raw");
+        _$insertNode7(_el$39, _$createTextNode7(`[y] copy`));
+        _$setProp7(_el$39, "wrapMode", "none");
+        _$setProp7(_el$39, "onMouseDown", () => void handleCopy());
+        _$setProp7(_el$41, "wrapMode", "none");
+        _$insert7(_el$41, () => truncate(rawIdLine(), Math.max(16, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 4)));
+        _$effect7((_p$) => {
+          var _v$25 = context.theme.background.raised.base, _v$26 = entryColor(cur()), _v$27 = context.theme.text.muted, _v$28 = context.theme.text.action.primary.base, _v$29 = context.theme.text.faint;
+          _v$25 !== _p$.e && (_p$.e = _$setProp7(_el$33, "backgroundColor", _v$25, _p$.e));
+          _v$26 !== _p$.t && (_p$.t = _$setProp7(_el$35, "fg", _v$26, _p$.t));
+          _v$27 !== _p$.a && (_p$.a = _$setProp7(_el$38, "fg", _v$27, _p$.a));
+          _v$28 !== _p$.o && (_p$.o = _$setProp7(_el$39, "fg", _v$28, _p$.o));
+          _v$29 !== _p$.i && (_p$.i = _$setProp7(_el$41, "fg", _v$29, _p$.i));
+          return _p$;
+        }, {
+          e: undefined,
+          t: undefined,
+          a: undefined,
+          o: undefined,
+          i: undefined
+        });
+        return _el$33;
+      })(), (() => {
+        var _el$42 = _$createElement7("scrollbox"), _el$46 = _$createElement7("text");
+        _$insertNode7(_el$42, _el$46);
+        var _ref$2 = rawScrollRef;
+        typeof _ref$2 === "function" ? _$use4(_ref$2, _el$42) : rawScrollRef = _el$42;
+        _$setProp7(_el$42, "width", "100%");
+        _$setProp7(_el$42, "flexGrow", 1);
+        _$setProp7(_el$42, "minHeight", 0);
+        _$setProp7(_el$42, "paddingLeft", 1);
+        _$setProp7(_el$42, "paddingRight", 1);
+        _$insert7(_el$42, _$createComponent7(Show7, {
+          get when() {
+            return _$memo7(() => !!showHeaders())() && headerEntries().length > 0;
+          },
+          get children() {
+            var _el$43 = _$createElement7("box"), _el$44 = _$createElement7("text");
+            _$insertNode7(_el$43, _el$44);
+            _$setProp7(_el$43, "flexDirection", "column");
+            _$setProp7(_el$43, "marginBottom", 1);
+            _$insertNode7(_el$44, _$createTextNode7(`Headers:`));
+            _$insert7(_el$43, _$createComponent7(For5, {
+              get each() {
+                return headerEntries();
+              },
+              children: ([k, v]) => (() => {
+                var _el$49 = _$createElement7("text");
+                _$insert7(_el$49, `  ${k}: ${v}`);
+                _$effect7((_$p) => _$setProp7(_el$49, "fg", context.theme.text.muted, _$p));
+                return _el$49;
+              })()
+            }), null);
+            _$effect7((_$p) => _$setProp7(_el$44, "fg", context.theme.text.faint, _$p));
+            return _el$43;
+          }
+        }), _el$46);
+        _$insert7(_el$46, formattedPayload);
+        _$insert7(_el$42, _$createComponent7(Show7, {
+          get when() {
+            return cur().truncated;
+          },
+          get children() {
+            var _el$47 = _$createElement7("box"), _el$48 = _$createElement7("text");
+            _$insertNode7(_el$47, _el$48);
+            _$setProp7(_el$47, "marginTop", 1);
+            _$insert7(_el$48, () => `[truncated for RPC safety \u2014 original size ${formatBytes(cur().bytes)}]`);
+            _$effect7((_$p) => _$setProp7(_el$48, "fg", context.theme.text.feedback.warning.base, _$p));
+            return _el$47;
+          }
+        }), null);
+        _$effect7((_$p) => _$setProp7(_el$46, "fg", context.theme.text.base, _$p));
+        return _el$42;
+      })()]
+    }));
+    _$insertNode7(_el$23, _el$24);
+    _$setProp7(_el$23, "flexDirection", "row");
+    _$setProp7(_el$23, "flexShrink", 0);
+    _$setProp7(_el$23, "justifyContent", "space-between");
+    _$setProp7(_el$23, "width", "100%");
+    _$setProp7(_el$23, "paddingLeft", 1);
+    _$setProp7(_el$23, "paddingRight", 1);
+    _$setProp7(_el$24, "wrapMode", "none");
+    _$insert7(_el$24, () => truncate(props.panel.focused ? "\u2191\u2193/jk nav \xB7 Tab pane \xB7 J/K raw \xB7 a scope \xB7 l layer \xB7 n noise \xB7 h hdr \xB7 r fmt \xB7 y copy \xB7 f full \xB7 esc close" : "click pane to focus \xB7 live streaming", Math.max(18, props.panel.width - 2)));
+    _$effect7((_p$) => {
+      var _v$ = context.theme.background.base, _v$2 = context.theme.background.raised.base, _v$3 = props.panel.focused ? context.theme.text.action.primary.base : context.theme.border.base, _v$4 = context.theme.text.base, _v$5 = autoFollow() ? context.theme.text.feedback.success.base : context.theme.text.feedback.warning.base, _v$6 = context.theme.text.faint, _v$7 = context.theme.text.muted, _v$8 = scope() === "all" ? context.theme.text.feedback.info.base : context.theme.text.muted, _v$9 = layer() !== "all" ? context.theme.text.feedback.info.base : context.theme.text.muted, _v$0 = includeNoise() ? context.theme.text.feedback.warning.base : context.theme.text.faint, _v$1 = context.theme.text.muted, _v$10 = context.theme.text.faint, _v$11 = isWide() ? "row" : "column", _v$12 = isWide() ? listWidth() : "100%", _v$13 = isWide() ? "100%" : "42%", _v$14 = props.panel.focused && subFocus() === "list" ? context.theme.text.action.primary.base : context.theme.border.base, _v$15 = context.theme.background.raised.base, _v$16 = isWide() ? undefined : "100%", _v$17 = props.panel.focused && subFocus() === "raw" ? context.theme.text.action.primary.base : context.theme.border.base, _v$18 = context.theme.background.base, _v$19 = context.theme.background.raised.base, _v$20 = context.theme.text.faint;
+      _v$ !== _p$.e && (_p$.e = _$setProp7(_el$, "backgroundColor", _v$, _p$.e));
+      _v$2 !== _p$.t && (_p$.t = _$setProp7(_el$2, "backgroundColor", _v$2, _p$.t));
+      _v$3 !== _p$.a && (_p$.a = _$setProp7(_el$2, "borderColor", _v$3, _p$.a));
+      _v$4 !== _p$.o && (_p$.o = _$setProp7(_el$4, "fg", _v$4, _p$.o));
+      _v$5 !== _p$.i && (_p$.i = _$setProp7(_el$6, "fg", _v$5, _p$.i));
+      _v$6 !== _p$.n && (_p$.n = _$setProp7(_el$7, "fg", _v$6, _p$.n));
+      _v$7 !== _p$.s && (_p$.s = _$setProp7(_el$8, "fg", _v$7, _p$.s));
+      _v$8 !== _p$.h && (_p$.h = _$setProp7(_el$10, "fg", _v$8, _p$.h));
+      _v$9 !== _p$.r && (_p$.r = _$setProp7(_el$11, "fg", _v$9, _p$.r));
+      _v$0 !== _p$.d && (_p$.d = _$setProp7(_el$12, "fg", _v$0, _p$.d));
+      _v$1 !== _p$.l && (_p$.l = _$setProp7(_el$14, "fg", _v$1, _p$.l));
+      _v$10 !== _p$.u && (_p$.u = _$setProp7(_el$15, "fg", _v$10, _p$.u));
+      _v$11 !== _p$.c && (_p$.c = _$setProp7(_el$17, "flexDirection", _v$11, _p$.c));
+      _v$12 !== _p$.w && (_p$.w = _$setProp7(_el$18, "width", _v$12, _p$.w));
+      _v$13 !== _p$.m && (_p$.m = _$setProp7(_el$18, "height", _v$13, _p$.m));
+      _v$14 !== _p$.f && (_p$.f = _$setProp7(_el$18, "borderColor", _v$14, _p$.f));
+      _v$15 !== _p$.y && (_p$.y = _$setProp7(_el$18, "backgroundColor", _v$15, _p$.y));
+      _v$16 !== _p$.g && (_p$.g = _$setProp7(_el$22, "width", _v$16, _p$.g));
+      _v$17 !== _p$.p && (_p$.p = _$setProp7(_el$22, "borderColor", _v$17, _p$.p));
+      _v$18 !== _p$.b && (_p$.b = _$setProp7(_el$22, "backgroundColor", _v$18, _p$.b));
+      _v$19 !== _p$.T && (_p$.T = _$setProp7(_el$23, "backgroundColor", _v$19, _p$.T));
+      _v$20 !== _p$.A && (_p$.A = _$setProp7(_el$24, "fg", _v$20, _p$.A));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined,
+      a: undefined,
+      o: undefined,
+      i: undefined,
+      n: undefined,
+      s: undefined,
+      h: undefined,
+      r: undefined,
+      d: undefined,
+      l: undefined,
+      u: undefined,
+      c: undefined,
+      w: undefined,
+      m: undefined,
+      f: undefined,
+      y: undefined,
+      g: undefined,
+      p: undefined,
+      b: undefined,
+      T: undefined,
+      A: undefined
+    });
+    return _el$;
+  })();
+}
+
 // src/tui.tsx
 var PICKER_NEW_VALUE = "__mgy_new__";
 var PICKER_BOARD_VALUE = "__mgy_board__";
+var TRAFFIC_PANEL_NAME = "mgy.traffic";
 function statusTag(s) {
   switch (s.resolvedStatus) {
     case "ACTION":
@@ -4466,21 +5512,106 @@ var tui_default = Plugin.define({
         });
       }
     };
+    const [trafficPreset, setTrafficPreset] = createSignal6({
+      version: 0
+    });
+    const handleTrafficCommand = async (rawArg) => {
+      const tokens = (rawArg ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (tokens.includes("close") || tokens.includes("off")) {
+        context.ui.panel.close();
+        return;
+      }
+      if (tokens.includes("clear")) {
+        const sid = currentSessionID();
+        const clearAll = tokens.includes("all") || !sid;
+        try {
+          const res = await rpc.trafficClear(clearAll ? {} : {
+            sessionID: sid
+          });
+          context.ui.toast.show({
+            title: "Multigravity traffic",
+            message: clearAll ? `Cleared ${res.cleared} traffic entr${res.cleared === 1 ? "y" : "ies"}` : `Cleared ${res.cleared} session traffic entr${res.cleared === 1 ? "y" : "ies"}`,
+            variant: "info",
+            duration: 2200
+          });
+        } catch (err) {
+          context.ui.toast.show({
+            title: "Multigravity traffic",
+            message: formatRpcError(err),
+            variant: "error"
+          });
+        }
+        return;
+      }
+      const patch = {};
+      let presentation;
+      for (const tok of tokens) {
+        if (tok === "all")
+          patch.scope = "all";
+        else if (tok === "session" || tok === "ses")
+          patch.scope = "session";
+        else if (tok === "gateway" || tok === "gw")
+          patch.layer = "gateway";
+        else if (tok === "aisdk" || tok === "sdk")
+          patch.layer = "aisdk";
+        else if (tok === "both")
+          patch.layer = "all";
+        else if (tok === "noise")
+          patch.includeNoise = true;
+        else if (tok === "quiet")
+          patch.includeNoise = false;
+        else if (tok === "full" || tok === "fullscreen")
+          presentation = "fullscreen";
+        else if (tok === "pane" || tok === "panel")
+          presentation = "panel";
+      }
+      if (Object.keys(patch).length > 0) {
+        setTrafficPreset((prev) => ({
+          ...patch,
+          version: prev.version + 1
+        }));
+      }
+      const opened = context.ui.panel.open(TRAFFIC_PANEL_NAME, presentation ? {
+        presentation
+      } : undefined);
+      if (!opened) {
+        context.ui.toast.show({
+          title: "Multigravity traffic",
+          message: "Open a session first \u2014 /mgy-traffic opens in the session pane (use /mgy)",
+          variant: "warning",
+          duration: 3000
+        });
+      }
+    };
     const unregisterRoute = context.ui.router.register({
       name: "mgy-board",
-      render: (input) => _$createComponent7(MgyApp, {
+      render: (input) => _$createComponent8(MgyApp, {
         get initialData() {
           return input.data;
         }
       })
     });
+    const unregisterTrafficPanel = context.ui.slot({
+      append: "session.panel",
+      render: (panel) => _$createComponent8(Show8, {
+        get when() {
+          return panel.name === TRAFFIC_PANEL_NAME;
+        },
+        get children() {
+          return _$createComponent8(TrafficPane, {
+            panel,
+            preset: trafficPreset
+          });
+        }
+      })
+    });
     const unregisterPromptFooter = context.ui.slot({
       append: "prompt.footer.status",
-      render: (input) => _$createComponent7(MgyPromptFooterSlot, input)
+      render: (input) => _$createComponent8(MgyPromptFooterSlot, input)
     });
     const unregisterSidebar = context.ui.slot({
       append: "sidebar.content",
-      render: (input) => _$createComponent7(MgySidebarSlot, {
+      render: (input) => _$createComponent8(MgySidebarSlot, {
         get sessionID() {
           return input.sessionID;
         }
@@ -4488,7 +5619,7 @@ var tui_default = Plugin.define({
     });
     const unregisterFooter = context.ui.slot({
       append: "home.footer.status",
-      render: () => _$createComponent7(MgyHomeFooterSlot, {})
+      render: () => _$createComponent8(MgyHomeFooterSlot, {})
     });
     context.keymap.layer(() => ({
       mode: "global",
@@ -4524,6 +5655,17 @@ var tui_default = Plugin.define({
         },
         run: (input) => void handleAutoApproveCommand(input)
       }, {
+        id: "mgy.traffic",
+        title: "Multigravity: open raw traffic pane",
+        group: "Multigravity",
+        description: "Open the OpenCode side pane showing raw prompt/response traffic between agy and the plugin",
+        palette: true,
+        slash: {
+          name: "mgy-traffic",
+          arguments: true
+        },
+        run: (input) => void handleTrafficCommand(input)
+      }, {
         id: "mgy.board",
         title: "Multigravity: open custom /mgy-board dashboard",
         group: "Multigravity",
@@ -4547,6 +5689,7 @@ var tui_default = Plugin.define({
     }));
     return () => {
       unregisterRoute();
+      unregisterTrafficPanel();
       unregisterPromptFooter();
       unregisterSidebar();
       unregisterFooter();

@@ -23,6 +23,7 @@ import {
 } from "@mgy-toolkit/gateway-client"
 import type { HandleMgyInteractionResult, HandleMgyProceedResult } from "./interactions.ts"
 import type { SessionMap } from "./session-map.ts"
+import type { TrafficStore } from "./traffic.ts"
 
 export const MGY_PROVIDER_ID = "mgy"
 export const MGY_AISDK_PACKAGE_NAME = "opencode-mgy-tui"
@@ -74,6 +75,7 @@ export interface MgyProviderSdkOptions {
   emptySettleMs?: number
   startTimeoutMs?: number
   preferWs?: boolean
+  traffic?: TrafficStore
   log?: (message: string) => void
 }
 
@@ -533,10 +535,32 @@ export class MgyLanguageModel implements LanguageModelV3 {
     const headerWorkspace = getHeader(options.headers, "x-mgy-workspace")
     const workspaceDir = canonicalizePath(headerWorkspace || this.opts.workspaceDir)
     const iosSync = getHeader(options.headers, "x-mgy-ios-sync") === "1"
+    const turnStartedAt = Date.now()
 
     // Auxiliary requests (`title`, `generate`, etc.) never create a cascade or call upstream agy.
     if (kind !== "primary") {
+      const auxPromptText = extractUserPrompt(options.prompt)
+      const auxBound = sessionID ? this.opts.sessionMap.getBySession(sessionID) : undefined
+      this.opts.traffic?.recordAiSdkPrompt({
+        modelId,
+        kind,
+        sessionID: sessionID || undefined,
+        cascadeId: auxBound?.cascadeId,
+        workspaceDir,
+        extractedPrompt: auxPromptText,
+        rawPrompt: options.prompt,
+      })
       const aux = this.handleAuxiliary(options, kind, sessionID)
+      const finishReason: LanguageModelV3FinishReason = { unified: "stop", raw: kind }
+      this.opts.traffic?.recordAiSdkFinish({
+        modelId,
+        sessionID: sessionID || undefined,
+        cascadeId: auxBound?.cascadeId,
+        finishReason,
+        usage: aux.usage,
+        durationMs: Date.now() - turnStartedAt,
+        isAux: true,
+      })
       const stream = new ReadableStream<LanguageModelV3StreamPart>({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] })
@@ -548,7 +572,7 @@ export class MgyLanguageModel implements LanguageModelV3 {
           }
           controller.enqueue({
             type: "finish",
-            finishReason: { unified: "stop", raw: kind },
+            finishReason,
             usage: aux.usage,
           })
           controller.close()
@@ -559,6 +583,17 @@ export class MgyLanguageModel implements LanguageModelV3 {
 
     const promptText = extractUserPrompt(options.prompt)
     const opts = this.opts
+    const initialBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
+    const promptTrafficEntry = opts.traffic?.recordAiSdkPrompt({
+      modelId,
+      kind,
+      sessionID: sessionID || undefined,
+      cascadeId: initialBinding?.cascadeId,
+      workspaceDir,
+      iosSync,
+      extractedPrompt: promptText,
+      rawPrompt: options.prompt,
+    })
     const createWatcher = opts.createWatcherFn ?? createCascadeWatcher
     const settleMs = opts.settleMs ?? 250
     const emptySettleMs = opts.emptySettleMs ?? 1200
@@ -613,13 +648,34 @@ export class MgyLanguageModel implements LanguageModelV3 {
 
     const stream = new ReadableStream<LanguageModelV3StreamPart>({
       start(streamController) {
+        const pendingStreamParts: Array<Record<string, unknown>> = []
+
         const emit = (part: LanguageModelV3StreamPart) => {
           if (closed) return
+          if (
+            opts.traffic &&
+            part.type !== "stream-start" &&
+            part.type !== "response-metadata" &&
+            part.type !== "finish"
+          ) {
+            pendingStreamParts.push(part as unknown as Record<string, unknown>)
+          }
           try {
             streamController.enqueue(part)
           } catch {
             closed = true
           }
+        }
+
+        const flushStreamTraffic = () => {
+          if (!opts.traffic || pendingStreamParts.length === 0) return
+          const batch = pendingStreamParts.splice(0, pendingStreamParts.length)
+          opts.traffic.recordAiSdkStream({
+            modelId,
+            sessionID: sessionID || undefined,
+            cascadeId: activeCascadeId || undefined,
+            parts: batch,
+          })
         }
 
         let partSeq = 0
@@ -748,15 +804,27 @@ export class MgyLanguageModel implements LanguageModelV3 {
 
           if (!emittedFinish) {
             emittedFinish = true
+            flushStreamTraffic()
+            const finishReason: LanguageModelV3FinishReason = { unified: "stop", raw: rawReason }
+            const usage = mapContextMeterUsage(
+              snap?.contextMeter,
+              promptText.length,
+              totalOutputChars,
+              totalReasoningChars,
+            )
+            opts.traffic?.recordAiSdkFinish({
+              modelId,
+              sessionID: sessionID || undefined,
+              cascadeId: activeCascadeId || undefined,
+              finishReason,
+              usage,
+              durationMs: Date.now() - turnStartedAt,
+              isError: rawReason === "error" || Boolean(snap?.hasError),
+            })
             emit({
               type: "finish",
-              finishReason: { unified: "stop", raw: rawReason },
-              usage: mapContextMeterUsage(
-                snap?.contextMeter,
-                promptText.length,
-                totalOutputChars,
-                totalReasoningChars,
-              ),
+              finishReason,
+              usage,
             })
           }
           closed = true
@@ -768,7 +836,7 @@ export class MgyLanguageModel implements LanguageModelV3 {
         emit({ type: "stream-start", warnings: [] })
         emit({ type: "response-metadata", id: completionId, timestamp, modelId })
 
-        void (async () => {
+        const runTurn = async () => {
           if (options.abortSignal?.aborted) {
             finalize("aborted", null)
             return
@@ -866,6 +934,9 @@ export class MgyLanguageModel implements LanguageModelV3 {
                 ...(explicitModel ? { model: explicitModel } : {}),
               })
               activeCascadeId = created.cascadeId
+              if (promptTrafficEntry) {
+                opts.traffic?.backfillCascadeId(promptTrafficEntry.seq, activeCascadeId)
+              }
               if (sessionID) {
                 opts.sessionMap.bind(sessionID, {
                   cascadeId: activeCascadeId,
@@ -897,7 +968,9 @@ export class MgyLanguageModel implements LanguageModelV3 {
           onAbort = () => {
             if (finished || closed) return
             if (activeCascadeId) {
-              void opts.client.stopCascade(activeCascadeId).catch(() => {})
+              const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
+              if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
+              else stopCall()
             }
             finalize("aborted", lastSnapshot)
           }
@@ -954,14 +1027,15 @@ export class MgyLanguageModel implements LanguageModelV3 {
                 promptedProceedUris.add(uri)
                 const abort = new AbortController()
                 activeProceed = { uri, abort }
-                void opts
-                  .handleProceed({
+                const runProceed = () =>
+                  opts.handleProceed!({
                     sessionID,
                     cascadeId: activeCascadeId,
                     proceedArtifactUri: uri,
                     model: explicitModel,
                     signal: abort.signal,
                   })
+                void (opts.traffic ? opts.traffic.runWithSession(sessionID, runProceed) : runProceed())
                   .then((res) => {
                     if (activeProceed?.uri === uri) activeProceed = null
                     if (finished || closed) return
@@ -1232,6 +1306,7 @@ export class MgyLanguageModel implements LanguageModelV3 {
             for (const msg of snap.messages || []) {
               processMessage(msg)
             }
+            flushStreamTraffic()
 
             // If a proceed prompt is open and iOS proceeded remotely, abort the local modal.
             if (activeProceed && (!snap.canProceed || snap.isBusy)) {
@@ -1258,14 +1333,15 @@ export class MgyLanguageModel implements LanguageModelV3 {
               if (!handledInteractionKeys.has(pi.key) && !activeInteraction && opts.handleInteraction && sessionID) {
                 const abort = new AbortController()
                 activeInteraction = { key: pi.key, abort }
-                void opts
-                  .handleInteraction({
+                const runInteraction = () =>
+                  opts.handleInteraction!({
                     sessionID,
                     cascadeId: activeCascadeId,
                     trajectoryId: pi.trajectoryId || lastTrajectoryId,
                     interaction: pi,
                     signal: abort.signal,
                   })
+                void (opts.traffic ? opts.traffic.runWithSession(sessionID, runInteraction) : runInteraction())
                   .then((res) => {
                     if (activeInteraction?.key === pi.key) activeInteraction = null
                     if (finished || closed) return
@@ -1278,6 +1354,7 @@ export class MgyLanguageModel implements LanguageModelV3 {
                           { type: pi.type, autoApproved: res.autoApproved },
                           res.summary,
                         )
+                        flushStreamTraffic()
                       }
                       void watcher?.refresh({ forceFull: true }).catch(() => {})
                     }
@@ -1335,11 +1412,15 @@ export class MgyLanguageModel implements LanguageModelV3 {
           watcher.start()
           // Trigger an immediate refresh so fast replies don't wait for the first poll interval.
           void watcher.refresh({ forceFull: true }).catch(() => {})
-        })()
+        }
+
+        void (opts.traffic && sessionID ? opts.traffic.runWithSession(sessionID, runTurn) : runTurn())
       },
       cancel() {
         if (!finished && activeCascadeId) {
-          void opts.client.stopCascade(activeCascadeId).catch(() => {})
+          const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
+          if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
+          else stopCall()
         }
         closed = true
         finished = true

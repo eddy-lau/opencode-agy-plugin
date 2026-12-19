@@ -298,6 +298,9 @@ export function MgySidebarSlot(props: { sessionID?: string }) {
         <box onMouseDown={() => context.ui.router.navigate({ type: "plugin", name: "mgy-board" })}>
           <text fg={context.theme.text.faint}>open /mgy-board</text>
         </box>
+        <box onMouseDown={() => context.keymap.dispatch("mgy.traffic")}>
+          <text fg={context.theme.text.faint}>open /mgy-traffic</text>
+        </box>
       </Show>
     </box>
   )

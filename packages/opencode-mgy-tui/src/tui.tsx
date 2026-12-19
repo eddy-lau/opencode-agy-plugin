@@ -1,7 +1,9 @@
 import { Plugin } from "@opencode/plugin/tui"
+import { Show, createSignal } from "solid-js"
 import { formatRpcError, type RpcSessionSummary } from "./rpc.ts"
 import { MgyApp } from "./ui/MgyApp.tsx"
 import { MgyHomeFooterSlot, MgyPromptFooterSlot, MgySidebarSlot } from "./ui/StatusSlots.tsx"
+import { TrafficPane, type TrafficPanePreset } from "./ui/TrafficPane.tsx"
 import {
   canonicalizeDir,
   createTypedMgyRpc,
@@ -11,6 +13,7 @@ import {
 
 const PICKER_NEW_VALUE = "__mgy_new__"
 const PICKER_BOARD_VALUE = "__mgy_board__"
+const TRAFFIC_PANEL_NAME = "mgy.traffic"
 
 function statusTag(s: RpcSessionSummary): string {
   switch (s.resolvedStatus) {
@@ -33,6 +36,8 @@ function statusTag(s: RpcSessionSummary): string {
  *   backed by the `mgy/*` provider.
  * - `/mgy-board [new|<id>]`: preserves the optional custom full-screen multi-session board.
  * - `/mgy-auto [on|off|global|menu]`: toggles permission auto-approve for `mgy/*` sessions.
+ * - `/mgy-traffic [all|session|gateway|aisdk|noise|full|clear|close]`: opens the native
+ *   `session.panel` pane streaming raw prompt & response traffic between `agy` and the plugin.
  * - `prompt.footer.status`: clickable `mgy:ask` / `mgy:auto` pill (only shown on `mgy/*` models).
  * - `sidebar.content` & `home.footer.status`: live gateway/cascade status & quick controls.
  */
@@ -298,9 +303,88 @@ export default Plugin.define({
       }
     }
 
+    const [trafficPreset, setTrafficPreset] = createSignal<TrafficPanePreset>({ version: 0 })
+
+    const handleTrafficCommand = async (rawArg?: string) => {
+      const tokens = (rawArg ?? "")
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+
+      if (tokens.includes("close") || tokens.includes("off")) {
+        context.ui.panel.close()
+        return
+      }
+
+      if (tokens.includes("clear")) {
+        const sid = currentSessionID()
+        const clearAll = tokens.includes("all") || !sid
+        try {
+          const res = await rpc.trafficClear(clearAll ? {} : { sessionID: sid })
+          context.ui.toast.show({
+            title: "Multigravity traffic",
+            message: clearAll
+              ? `Cleared ${res.cleared} traffic entr${res.cleared === 1 ? "y" : "ies"}`
+              : `Cleared ${res.cleared} session traffic entr${res.cleared === 1 ? "y" : "ies"}`,
+            variant: "info",
+            duration: 2200,
+          })
+        } catch (err) {
+          context.ui.toast.show({
+            title: "Multigravity traffic",
+            message: formatRpcError(err),
+            variant: "error",
+          })
+        }
+        return
+      }
+
+      const patch: Partial<Omit<TrafficPanePreset, "version">> = {}
+      let presentation: "panel" | "fullscreen" | undefined
+
+      for (const tok of tokens) {
+        if (tok === "all") patch.scope = "all"
+        else if (tok === "session" || tok === "ses") patch.scope = "session"
+        else if (tok === "gateway" || tok === "gw") patch.layer = "gateway"
+        else if (tok === "aisdk" || tok === "sdk") patch.layer = "aisdk"
+        else if (tok === "both") patch.layer = "all"
+        else if (tok === "noise") patch.includeNoise = true
+        else if (tok === "quiet") patch.includeNoise = false
+        else if (tok === "full" || tok === "fullscreen") presentation = "fullscreen"
+        else if (tok === "pane" || tok === "panel") presentation = "panel"
+      }
+
+      if (Object.keys(patch).length > 0) {
+        setTrafficPreset((prev) => ({ ...patch, version: prev.version + 1 }))
+      }
+
+      const opened = context.ui.panel.open(
+        TRAFFIC_PANEL_NAME,
+        presentation ? { presentation } : undefined,
+      )
+      if (!opened) {
+        context.ui.toast.show({
+          title: "Multigravity traffic",
+          message: "Open a session first — /mgy-traffic opens in the session pane (use /mgy)",
+          variant: "warning",
+          duration: 3000,
+        })
+      }
+    }
+
     const unregisterRoute = context.ui.router.register({
       name: "mgy-board",
       render: (input) => <MgyApp initialData={input.data} />,
+    })
+
+    const unregisterTrafficPanel = context.ui.slot({
+      append: "session.panel",
+      render: (panel) => (
+        <Show when={panel.name === TRAFFIC_PANEL_NAME}>
+          <TrafficPane panel={panel} preset={trafficPreset} />
+        </Show>
+      ),
     })
 
     const unregisterPromptFooter = context.ui.slot({
@@ -350,6 +434,16 @@ export default Plugin.define({
           run: (input) => void handleAutoApproveCommand(input),
         },
         {
+          id: "mgy.traffic",
+          title: "Multigravity: open raw traffic pane",
+          group: "Multigravity",
+          description:
+            "Open the OpenCode side pane showing raw prompt/response traffic between agy and the plugin",
+          palette: true,
+          slash: { name: "mgy-traffic", arguments: true },
+          run: (input) => void handleTrafficCommand(input),
+        },
+        {
           id: "mgy.board",
           title: "Multigravity: open custom /mgy-board dashboard",
           group: "Multigravity",
@@ -370,6 +464,7 @@ export default Plugin.define({
 
     return () => {
       unregisterRoute()
+      unregisterTrafficPanel()
       unregisterPromptFooter()
       unregisterSidebar()
       unregisterFooter()

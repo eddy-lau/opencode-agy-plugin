@@ -21,8 +21,9 @@ import {
   MGY_PROVIDER_ID,
   createMgyProviderSdk,
 } from "./provider.ts"
-import { MgyRpc, type RpcAttachNativeResponse, type RpcAutoApproveState } from "./rpc.ts"
+import { MgyRpc, type RpcAttachNativeResponse, type RpcAutoApproveState, type RpcTrafficListResponse } from "./rpc.ts"
 import { SessionMap } from "./session-map.ts"
+import { TrafficStore } from "./traffic.ts"
 
 type RpcErrorType =
   | "gateway_offline"
@@ -189,7 +190,6 @@ export default Plugin.define({
         ? ctx.options.sessionMapPath.trim()
         : undefined
 
-    const client = createMgyServerClient(configuredGatewayUrl)
     const defaultDir = canonicalizePath(ctx.location.directory)
     const sessionMap = new SessionMap(configuredSessionMapPath ? { filePath: configuredSessionMapPath } : {})
     const interactionHost = createInteractionHost(ctx)
@@ -201,6 +201,17 @@ export default Plugin.define({
 
     let registration: Awaited<ReturnType<typeof ctx.rpc.register<typeof MgyRpc>>> | null = null
     const cleanups: Array<() => Promise<void> | void> = []
+
+    const traffic = new TrafficStore({
+      resolveSessionId: (cascadeId) => sessionMap.getByCascade(cascadeId)?.sessionID,
+      onEntry: (entry) => {
+        void registration?.events
+          .emit("traffic.entry", { entry } as unknown as Record<string, unknown>)
+          .catch(() => {})
+      },
+    })
+
+    const client = createMgyServerClient(configuredGatewayUrl, { traffic })
 
     const eventsSink: WatcherEventsSink = {
       emit(name: string, data: unknown) {
@@ -250,6 +261,7 @@ export default Plugin.define({
 
     const cleanup = async () => {
       watchers.dispose()
+      traffic.dispose()
       for (const fn of cleanups.splice(0).reverse()) {
         try {
           await fn()
@@ -269,6 +281,7 @@ export default Plugin.define({
         client,
         sessionMap,
         workspaceDir: defaultDir,
+        traffic,
         handleInteraction: (args) =>
           handleMgyInteraction({
             host: interactionHost,
@@ -1004,6 +1017,60 @@ export default Plugin.define({
             scope: req.scope === "global" ? "global" : "session",
           })
           return emitAutoApproveUpdate(req.sessionID)
+        },
+
+        async trafficList(input) {
+          const req = (input || {}) as {
+            sessionID?: string
+            cascadeId?: string
+            sinceSeq?: number
+            limit?: number
+            includeNoise?: boolean
+            layer?: "all" | "gateway" | "aisdk"
+          }
+          const boundCascadeId =
+            req.cascadeId?.trim() ||
+            (req.sessionID ? sessionMap.getBySession(req.sessionID)?.cascadeId : undefined)
+          const entries = traffic.list({
+            sessionID: req.sessionID,
+            cascadeId: boundCascadeId,
+            sinceSeq: req.sinceSeq,
+            limit: req.limit,
+            includeNoise: req.includeNoise,
+            layer: req.layer,
+          })
+          const out: RpcTrafficListResponse = {
+            entries,
+            totalBuffered: traffic.totalBuffered(),
+          }
+          if (boundCascadeId) out.boundCascadeId = boundCascadeId
+          return out
+        },
+
+        async trafficSubscribe(input) {
+          const req = input as { clientId: string }
+          return traffic.subscribe(req.clientId)
+        },
+
+        async trafficUnsubscribe(input) {
+          const req = input as { clientId: string }
+          return traffic.unsubscribe(req.clientId)
+        },
+
+        async trafficClear(input) {
+          const req = (input || {}) as { sessionID?: string; cascadeId?: string }
+          const boundCascadeId =
+            req.cascadeId?.trim() ||
+            (req.sessionID ? sessionMap.getBySession(req.sessionID)?.cascadeId : undefined)
+          const cleared = traffic.clear({
+            sessionID: req.sessionID,
+            cascadeId: boundCascadeId,
+          })
+          const eventPayload: Record<string, string> = {}
+          if (req.sessionID) eventPayload.sessionID = req.sessionID
+          if (boundCascadeId) eventPayload.cascadeId = boundCascadeId
+          void registration?.events.emit("traffic.cleared", eventPayload).catch(() => {})
+          return { cleared }
         },
       })
 

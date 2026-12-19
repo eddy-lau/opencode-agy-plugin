@@ -12,6 +12,8 @@ import {
   type RpcSessionSnapshot,
   type RpcSessionSummary,
   type RpcSlashCommand,
+  type RpcTrafficEntry,
+  type RpcTrafficListResponse,
   type RpcWatchResponse,
 } from "../rpc.ts"
 
@@ -95,6 +97,17 @@ export interface TypedMgyRpcClient {
     enabled: boolean
     scope: "session" | "global"
   }): Promise<RpcAutoApproveState>
+  trafficList(input?: {
+    sessionID?: string
+    cascadeId?: string
+    sinceSeq?: number
+    limit?: number
+    includeNoise?: boolean
+    layer?: "all" | "gateway" | "aisdk"
+  }): Promise<RpcTrafficListResponse>
+  trafficSubscribe(input: { clientId: string }): Promise<{ ok: boolean; leaseMs: number }>
+  trafficUnsubscribe(input: { clientId: string }): Promise<{ ok: boolean }>
+  trafficClear(input?: { sessionID?: string; cascadeId?: string }): Promise<{ cleared: number }>
   on(
     name: "session.updated",
     handler: (
@@ -127,6 +140,14 @@ export interface TypedMgyRpcClient {
   on(
     name: "autoApprove.updated",
     handler: (event: RpcEventEnvelope<RpcAutoApproveState>) => void
+  ): () => void
+  on(
+    name: "traffic.entry",
+    handler: (event: RpcEventEnvelope<{ entry: RpcTrafficEntry }>) => void
+  ): () => void
+  on(
+    name: "traffic.cleared",
+    handler: (event: RpcEventEnvelope<{ sessionID?: string; cascadeId?: string }>) => void
   ): () => void
 }
 
@@ -183,6 +204,14 @@ export function createTypedMgyRpc(
       raw.autoApproveGet(input, opts()) as Promise<RpcAutoApproveState>,
     autoApproveSet: (input) =>
       raw.autoApproveSet(input, opts()) as Promise<RpcAutoApproveState>,
+    trafficList: (input = {}) =>
+      raw.trafficList(input, opts()) as Promise<RpcTrafficListResponse>,
+    trafficSubscribe: (input) =>
+      raw.trafficSubscribe(input, opts()) as Promise<{ ok: boolean; leaseMs: number }>,
+    trafficUnsubscribe: (input) =>
+      raw.trafficUnsubscribe(input, opts()) as Promise<{ ok: boolean }>,
+    trafficClear: (input = {}) =>
+      raw.trafficClear(input, opts()) as Promise<{ cleared: number }>,
     on(name: any, handler: any) {
       return raw.events.on(name, (event: any) => handler(event))
     },

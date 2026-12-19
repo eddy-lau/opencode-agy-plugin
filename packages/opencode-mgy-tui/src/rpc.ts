@@ -209,6 +209,47 @@ export interface RpcQuestionResponseInput {
   skipped: boolean
 }
 
+export type TrafficLayer = "gateway" | "aisdk"
+export type TrafficDirection = "out" | "in" | "event"
+export type TrafficKind =
+  | "http.request"
+  | "http.response"
+  | "ws.open"
+  | "ws.frame"
+  | "ws.send"
+  | "ws.close"
+  | "ws.error"
+  | "aisdk.prompt"
+  | "aisdk.stream"
+  | "aisdk.finish"
+
+export interface RpcTrafficEntry {
+  seq: number
+  timestamp: string
+  layer: TrafficLayer
+  direction: TrafficDirection
+  kind: TrafficKind
+  method?: string
+  target: string
+  summary: string
+  sessionID?: string
+  cascadeId?: string
+  status?: number
+  durationMs?: number
+  isError?: boolean
+  isNoise: boolean
+  bytes: number
+  truncated?: boolean
+  headers?: Record<string, string>
+  payload: string
+}
+
+export interface RpcTrafficListResponse {
+  entries: RpcTrafficEntry[]
+  boundCascadeId?: string
+  totalBuffered: number
+}
+
 export interface RpcErrorShape {
   type?: string
   message?: string
@@ -491,6 +532,46 @@ const SessionSummarySchema = {
     "lastModifiedTime",
     "paths",
   ],
+  additionalProperties: false,
+} as const
+
+const TrafficEntrySchema = {
+  type: "object",
+  properties: {
+    seq: { type: "number" },
+    timestamp: { type: "string" },
+    layer: { type: "string", enum: ["gateway", "aisdk"] },
+    direction: { type: "string", enum: ["out", "in", "event"] },
+    kind: {
+      type: "string",
+      enum: [
+        "http.request",
+        "http.response",
+        "ws.open",
+        "ws.frame",
+        "ws.send",
+        "ws.close",
+        "ws.error",
+        "aisdk.prompt",
+        "aisdk.stream",
+        "aisdk.finish",
+      ],
+    },
+    method: { type: "string" },
+    target: { type: "string" },
+    summary: { type: "string" },
+    sessionID: { type: "string" },
+    cascadeId: { type: "string" },
+    status: { type: "number" },
+    durationMs: { type: "number" },
+    isError: { type: "boolean" },
+    isNoise: { type: "boolean" },
+    bytes: { type: "number" },
+    truncated: { type: "boolean" },
+    headers: { type: "object", additionalProperties: { type: "string" } },
+    payload: { type: "string" },
+  },
+  required: ["seq", "timestamp", "layer", "direction", "kind", "target", "summary", "isNoise", "bytes", "payload"],
   additionalProperties: false,
 } as const
 
@@ -923,6 +1004,89 @@ export const MgyRpc = {
       },
       errors: CommonErrors,
     },
+    trafficList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          sinceSeq: { type: "number" },
+          limit: { type: "number" },
+          includeNoise: { type: "boolean" },
+          layer: { type: "string", enum: ["all", "gateway", "aisdk"] },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          entries: { type: "array", items: TrafficEntrySchema },
+          boundCascadeId: { type: "string" },
+          totalBuffered: { type: "number" },
+        },
+        required: ["entries", "totalBuffered"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    trafficSubscribe: {
+      input: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" },
+        },
+        required: ["clientId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          leaseMs: { type: "number" },
+        },
+        required: ["ok", "leaseMs"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    trafficUnsubscribe: {
+      input: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" },
+        },
+        required: ["clientId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    trafficClear: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          cleared: { type: "number" },
+        },
+        required: ["cleared"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
   },
   events: {
     "session.updated": {
@@ -1014,6 +1178,26 @@ export const MgyRpc = {
           cascadeId: { type: "string" },
         },
         required: ["globalEnabled", "effective"],
+        additionalProperties: false,
+      },
+    },
+    "traffic.entry": {
+      schema: {
+        type: "object",
+        properties: {
+          entry: TrafficEntrySchema,
+        },
+        required: ["entry"],
+        additionalProperties: false,
+      },
+    },
+    "traffic.cleared": {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+        },
         additionalProperties: false,
       },
     },

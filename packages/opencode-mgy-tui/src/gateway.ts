@@ -3,10 +3,12 @@ import {
   createCascadeWatcher,
   createGatewayClient,
   cwdMatchRank,
+  openGatewayWebSocket,
   truncateText,
   type CascadeMessage,
   type CascadeWatcher,
   type GatewayClient,
+  type GatewayClientOptions,
   type GatewayStatus,
   type MessagesPayload,
   type PendingInteraction,
@@ -22,6 +24,7 @@ import type {
   RpcSessionSnapshot,
   RpcSessionSummary,
 } from "./rpc.ts"
+import type { TrafficStore } from "./traffic.ts"
 
 export const WATCH_LEASE_TTL_MS = 30_000
 export const WATCH_REAPER_INTERVAL_MS = 5_000
@@ -610,10 +613,126 @@ export function filterAndSortSessions(
   return ranked.map(({ s, rank }) => sanitizeSessionSummaryForRpc(s, rank))
 }
 
-export function createMgyServerClient(gatewayUrl?: string): GatewayClient {
+export interface MgyServerClientOptions {
+  traffic?: TrafficStore
+  fetchImpl?: GatewayClientOptions["fetchImpl"]
+  wsOpenFn?: GatewayClientOptions["wsOpenFn"]
+}
+
+export function createMgyServerClient(
+  gatewayUrl?: string,
+  options: MgyServerClientOptions = {},
+): GatewayClient {
+  const traffic = options.traffic
+  const baseFetch = options.fetchImpl ?? globalThis.fetch
+  const baseWsOpen = options.wsOpenFn ?? openGatewayWebSocket
+
+  const wrappedFetch: GatewayClientOptions["fetchImpl"] = traffic
+    ? async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url
+        const method = init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")
+        const body =
+          typeof init?.body === "string"
+            ? init.body
+            : init?.body instanceof Uint8Array
+              ? Buffer.from(init.body).toString("utf8")
+              : undefined
+        const capturedSessionId = traffic.currentSessionId()
+        const startedAt = Date.now()
+
+        const reqRec = traffic.recordHttpRequest({
+          url,
+          method,
+          headers: init?.headers,
+          body,
+          sessionID: capturedSessionId,
+        })
+
+        try {
+          const resp = await baseFetch(input, init)
+          const bodyText = await resp.text()
+          traffic.recordHttpResponse({
+            requestSeq: reqRec.entry.seq,
+            url,
+            method,
+            status: resp.status,
+            durationMs: Date.now() - startedAt,
+            headers: resp.headers,
+            bodyText,
+            cascadeId: reqRec.cascadeId,
+            sessionID: capturedSessionId,
+          })
+          const nullBody = resp.status === 204 || resp.status === 205 || resp.status === 304
+          return new Response(nullBody ? null : bodyText, {
+            status: resp.status,
+            statusText: resp.statusText,
+            headers: resp.headers,
+          })
+        } catch (err) {
+          traffic.recordHttpResponse({
+            requestSeq: reqRec.entry.seq,
+            url,
+            method,
+            durationMs: Date.now() - startedAt,
+            error: err instanceof Error ? err.message : String(err),
+            cascadeId: reqRec.cascadeId,
+            sessionID: capturedSessionId,
+          })
+          throw err
+        }
+      }
+    : baseFetch
+
+  const wrappedWsOpen: GatewayClientOptions["wsOpenFn"] = traffic
+    ? (urlStr, handlers = {}) => {
+        const capturedSessionId = traffic.currentSessionId()
+        const conn = baseWsOpen(urlStr, {
+          ...handlers,
+          onOpen: () => {
+            traffic.recordWsEvent({ url: urlStr, kind: "ws.open", sessionID: capturedSessionId })
+            handlers.onOpen?.()
+          },
+          onMessage: (raw) => {
+            traffic.recordWsEvent({ url: urlStr, kind: "ws.frame", raw, sessionID: capturedSessionId })
+            handlers.onMessage?.(raw)
+          },
+          onError: (err) => {
+            traffic.recordWsEvent({
+              url: urlStr,
+              kind: "ws.error",
+              error: err instanceof Error ? err.message : String(err),
+              sessionID: capturedSessionId,
+            })
+            handlers.onError?.(err)
+          },
+          onClose: () => {
+            traffic.recordWsEvent({ url: urlStr, kind: "ws.close", sessionID: capturedSessionId })
+            handlers.onClose?.()
+          },
+        })
+
+        return {
+          sendText(text: string) {
+            traffic.recordWsEvent({ url: urlStr, kind: "ws.send", raw: text, sessionID: capturedSessionId })
+            conn.sendText(text)
+          },
+          close() {
+            conn.close()
+          },
+        }
+      }
+    : baseWsOpen
+
   return createGatewayClient({
     gatewayUrl,
     interactionSource: "opencode-mgy-tui",
     userAgent: "opencode-mgy-tui",
+    fetchImpl: wrappedFetch,
+    wsOpenFn: wrappedWsOpen,
   })
 }
