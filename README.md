@@ -37,3 +37,8 @@ Interactive commands: `/help`, `/new [prompt]`, `/list`, `/attach <id|#|title>`,
 ## OpenCode TUI plugin (planned)
 
 The planned plugin adds a full-screen `/mgy` route inside OpenCode's TUI (same renderer/theme/keymap, OpenTUI components), with session list/new/attach, streaming transcript, queued sends, approvals/questions, slash commands, model picker, stop, history/search, and notifications. It uses public OpenCode V2 plugin APIs only — no core patch and no agy-as-raw-provider proxy.
+
+Compatibility contract (reviewed by `agy`):
+
+- **Multigravity iOS:** `/mgy` sessions are normal gateway/upstream cascades (`/gateway/cascade/new`, `SendUserCascadeMessage`, `/gateway/cascade/interaction`, `ForceStopCascadeTree`, `DeleteCascadeTrajectory`) using canonical `file://` workspace URIs and opaque upstream `cascadeId`s, so they appear in and can be managed from the Multigravity iOS app. No shadow OpenCode sessions or plugin-only session storage.
+- **Herdr:** v1 does not add a competing Herdr reporter. OpenCode's native Herdr integration only tracks native OpenCode session routes, so Herdr lifecycle (`working`/`blocked`/`idle`) and pane auto-resume for agy sessions stay with `mgy-cli --attach <cascadeId>`; `/mgy` auto-reattaches per workspace and can copy the `mgy-cli` attach command.

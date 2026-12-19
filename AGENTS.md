@@ -1,7 +1,7 @@
 # Conventions
 
 - Monorepo for Multigravity (`mgy`) terminal/OpenCode tooling.
-- `packages/mgy-cli`: standalone line-oriented terminal client (Node ESM).
+- `packages/mgy-cli`: standalone line-oriented terminal client (Node; convert from CJS to ESM during shared-client refactor).
 - `packages/opencode-mgy-tui`: OpenCode V2 TUI plugin (planned; implementation prompt in `docs/prompts/opencode-mgy-tui.md`).
 - `packages/gateway-client`: shared mgy gateway client (planned).
 - Do not commit secrets, CSRF tokens, credentials, logs, or local state.
