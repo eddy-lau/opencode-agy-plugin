@@ -1,0 +1,34 @@
+{
+  "name": "opencode-mgy-tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode V2 TUI plugin for live Multigravity (mgy) / Antigravity CLI sessions",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./tui.js",
+    "./rpc": "./src/rpc.ts"
+  },
+  "scripts": {
+    "tui": "bun build.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mgy-toolkit/gateway-client": "workspace:*",
+    "@opencode/plugin": "2.3.2"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.6.6",
+    "@opentui/solid": ">=0.6.6",
+    "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@opencode/theme": "2.3.2",
+    "@opentui/core": "^0.8.4",
+    "@opentui/solid": "^0.8.4",
+    "@types/bun": "^1.4.3",
+    "solid-js": "^1.9.15",
+    "typescript": "^5.6.0"
+  }
+}

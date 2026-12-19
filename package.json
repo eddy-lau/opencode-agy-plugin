@@ -8,6 +8,9 @@
     "packages/*"
   ],
   "scripts": {
-    "mgy-cli": "node packages/mgy-cli/bin/mgy-cli"
+    "mgy-cli": "node packages/mgy-cli/bin/mgy-cli",
+    "test": "bun test",
+    "check:cli": "node --check packages/mgy-cli/bin/mgy-cli",
+    "build:tui": "bun run --cwd packages/opencode-mgy-tui tui"
   }
 }
