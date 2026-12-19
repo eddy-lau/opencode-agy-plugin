@@ -5,7 +5,7 @@ You are implementing the deferred parts of the `mgy` monorepo end to end on this
 ## Current repository state
 
 - Public repo: `eddy-lau/mgy-toolkit`
-- Local path: `/Volumes/Orico/Projects/Personal/mgy`
+- Local path: `/Volumes/Orico/Projects/Personal/mgy-toolkit`
 - Existing package: `packages/mgy-cli/bin/mgy-cli` (working standalone Node ESM line client; `~/.local/bin/mgy-cli` is a symlink to it).
 - Existing placeholder: `packages/opencode-mgy-tui/README.md` (planned; no code yet).
 - Bun workspaces configured in root `package.json` (`packages/*`); Bun `1.4.3`, Node `v24.20.0`, OpenCode `v2.6.3`, `mgy` v1.3.6.
@@ -45,7 +45,7 @@ Relevant API patterns:
 - Package exports: `"."` server (`@opencode/plugin`), `"./tui"` TUI (`@opencode/plugin/tui`), `"./rpc"` typed `Rpc.define` contract.
 - Server: `Plugin.define({ id, setup(ctx) })`; `ctx.rpc.register(Contract, impl)`; emit events via `registration.events.emit`.
 - TUI: `Plugin.define({ id, setup(context) })`; `context.client.rpc(Contract)`; commands/keymaps via `context.keymap.layer`; routes via `context.ui.router.register`; slots (`sidebar.content`, `home.footer.status`, `session.panel`, etc.); dialogs/toasts via `context.ui`; notifications via `context.attention.notify`; persistent state via `context.storage.store`; theme tokens via `context.theme`; JSX via Solid/OpenTUI; `usePlugin`.
-- Plugin loading: local directory under `packages/opencode-mgy-tui` with `package.json` exports; symlink `~/.config/opencode/plugins/mgy-tui` → `/Volumes/Orico/Projects/Personal/mgy/packages/opencode-mgy-tui` (or explicit config if discovery requires); verify `opencode plugin list` and `/reload`.
+- Plugin loading: local directory under `packages/opencode-mgy-tui` with `package.json` exports; symlink `~/.config/opencode/plugins/mgy-tui` → `/Volumes/Orico/Projects/Personal/mgy-toolkit/packages/opencode-mgy-tui` (or explicit config if discovery requires); verify `opencode plugin list` and `/reload`.
 
 ## Repository layout to complete
 

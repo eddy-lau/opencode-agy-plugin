@@ -17,7 +17,7 @@ Implementation prompt for the plugin and shared client: [`docs/prompts/opencode-
 The repository can be used directly from `packages/mgy-cli/bin/mgy-cli`:
 
 ```bash
-ln -sf /Volumes/Orico/Projects/Personal/mgy/packages/mgy-cli/bin/mgy-cli ~/.local/bin/mgy-cli
+ln -sf /Volumes/Orico/Projects/Personal/mgy-toolkit/packages/mgy-cli/bin/mgy-cli ~/.local/bin/mgy-cli
 ```
 
 Requires Node 20+ and a running Multigravity gateway (`mgy service status`, default `http://127.0.0.1:58900`; override with `MGY_URL` or `--gateway`).
