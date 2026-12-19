@@ -178,6 +178,24 @@ export interface RpcSlashCommand {
   kind: string
 }
 
+export interface RpcAttachNativeResponse {
+  sessionID: string
+  cascadeId?: string
+  created: boolean
+  title?: string
+  resolvedStatus?: ResolvedCascadeStatus
+  stepCount?: number
+}
+
+export interface RpcAutoApproveState {
+  sessionID?: string
+  sessionEnabled?: boolean
+  globalEnabled: boolean
+  effective: boolean
+  wildcardAllow?: boolean
+  cascadeId?: string
+}
+
 export interface RpcWatchResponse {
   cascadeId: string
   watching: boolean
@@ -831,6 +849,80 @@ export const MgyRpc = {
       },
       errors: CommonErrors,
     },
+    sessionAttachNative: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          model: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          created: { type: "boolean" },
+          title: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          stepCount: { type: "number" },
+        },
+        required: ["sessionID", "created"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    autoApproveGet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" },
+        },
+        required: ["globalEnabled", "effective"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    autoApproveSet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          enabled: { type: "boolean" },
+          scope: { type: "string", enum: ["session", "global"] },
+        },
+        required: ["enabled", "scope"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" },
+        },
+        required: ["globalEnabled", "effective"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
   },
   events: {
     "session.updated": {
@@ -907,6 +999,21 @@ export const MgyRpc = {
           code: { type: "string" },
         },
         required: ["cascadeId", "message"],
+        additionalProperties: false,
+      },
+    },
+    "autoApprove.updated": {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" },
+        },
+        required: ["globalEnabled", "effective"],
         additionalProperties: false,
       },
     },

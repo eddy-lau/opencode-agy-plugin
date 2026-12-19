@@ -632,7 +632,7 @@ export function MgyApp(props: MgyAppProps) {
     setDialogOpen(true)
     try {
       await context.ui.dialog.alert({
-        title: "Multigravity (/mgy) shortcuts & commands",
+        title: "Multigravity (/mgy-board) shortcuts & commands",
         message: [
           "Composer local commands (// escapes so /plan etc. go to agy):",
           "  //new [prompt]   start a new session in this workspace",
@@ -646,7 +646,7 @@ export function MgyApp(props: MgyAppProps) {
           "  //refresh        refresh gateway status & sessions",
           "  //back           return to OpenCode",
           "",
-          "Global shortcuts in /mgy:",
+          "Global shortcuts in /mgy-board:",
           "  Ctrl+N new · Ctrl+M model · Ctrl+X stop · Ctrl+P proceed",
           "  Ctrl+L toggle list · Ctrl+R refresh · Ctrl+Y copy CLI · Esc unfocus/exit",
           "Nav mode (after Esc): i composer · / search · j/k move/scroll · f scope · d delete · q back",

@@ -3,18 +3,6 @@
 import { createComponent as _$createComponent7 } from "@opentui/solid";
 import { Plugin } from "@opencode/plugin/tui";
 
-// src/ui/MgyApp.tsx
-import { memo as _$memo5 } from "@opentui/solid";
-import { createComponent as _$createComponent6 } from "@opentui/solid";
-import { effect as _$effect6 } from "@opentui/solid";
-import { createTextNode as _$createTextNode6 } from "@opentui/solid";
-import { insertNode as _$insertNode6 } from "@opentui/solid";
-import { insert as _$insert6 } from "@opentui/solid";
-import { setProp as _$setProp6 } from "@opentui/solid";
-import { createElement as _$createElement6 } from "@opentui/solid";
-import { usePlugin as usePlugin6 } from "@opencode/plugin/tui";
-import { Show as Show6, createEffect as createEffect4, createMemo as createMemo2, createSignal as createSignal4, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
-
 // src/rpc.ts
 function formatRpcError(err) {
   if (!err)
@@ -634,6 +622,80 @@ var MgyRpc = {
         additionalProperties: false
       },
       errors: CommonErrors
+    },
+    sessionAttachNative: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          model: { type: "string" }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          created: { type: "boolean" },
+          title: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          stepCount: { type: "number" }
+        },
+        required: ["sessionID", "created"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    autoApproveGet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" }
+        },
+        required: ["globalEnabled", "effective"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    autoApproveSet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          enabled: { type: "boolean" },
+          scope: { type: "string", enum: ["session", "global"] }
+        },
+        required: ["enabled", "scope"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" }
+        },
+        required: ["globalEnabled", "effective"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
     }
   },
   events: {
@@ -713,9 +775,36 @@ var MgyRpc = {
         required: ["cascadeId", "message"],
         additionalProperties: false
       }
+    },
+    "autoApprove.updated": {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          sessionEnabled: { type: "boolean" },
+          globalEnabled: { type: "boolean" },
+          effective: { type: "boolean" },
+          wildcardAllow: { type: "boolean" },
+          cascadeId: { type: "string" }
+        },
+        required: ["globalEnabled", "effective"],
+        additionalProperties: false
+      }
     }
   }
 };
+
+// src/ui/MgyApp.tsx
+import { memo as _$memo6 } from "@opentui/solid";
+import { createComponent as _$createComponent6 } from "@opentui/solid";
+import { effect as _$effect6 } from "@opentui/solid";
+import { createTextNode as _$createTextNode6 } from "@opentui/solid";
+import { insertNode as _$insertNode6 } from "@opentui/solid";
+import { insert as _$insert6 } from "@opentui/solid";
+import { setProp as _$setProp6 } from "@opentui/solid";
+import { createElement as _$createElement6 } from "@opentui/solid";
+import { usePlugin as usePlugin6 } from "@opencode/plugin/tui";
+import { Show as Show6, createEffect as createEffect5, createMemo as createMemo2, createSignal as createSignal4, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
 
 // src/ui/ApprovalOverlay.tsx
 import { memo as _$memo } from "@opentui/solid";
@@ -753,6 +842,9 @@ function createTypedMgyRpc(client, getLocation) {
     unwatch: (input) => raw.unwatch(input, opts()),
     modelsList: (input = {}) => raw.modelsList(input, opts()),
     slashCommandsList: (input = {}) => raw.slashCommandsList(input, opts()),
+    sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
+    autoApproveGet: (input = {}) => raw.autoApproveGet(input, opts()),
+    autoApproveSet: (input) => raw.autoApproveSet(input, opts()),
     on(name, handler) {
       return raw.events.on(name, (event) => handler(event));
     }
@@ -2445,15 +2537,41 @@ function SessionList(props) {
 }
 
 // src/ui/StatusSlots.tsx
+import { createTextNode as _$createTextNode5 } from "@opentui/solid";
+import { memo as _$memo5 } from "@opentui/solid";
 import { createComponent as _$createComponent5 } from "@opentui/solid";
 import { effect as _$effect5 } from "@opentui/solid";
-import { createTextNode as _$createTextNode5 } from "@opentui/solid";
 import { insertNode as _$insertNode5 } from "@opentui/solid";
 import { insert as _$insert5 } from "@opentui/solid";
 import { setProp as _$setProp5 } from "@opentui/solid";
 import { createElement as _$createElement5 } from "@opentui/solid";
 import { usePlugin as usePlugin5 } from "@opencode/plugin/tui";
-import { Show as Show5, createSignal as createSignal3, onCleanup, onMount } from "solid-js";
+import { Show as Show5, createEffect as createEffect4, createSignal as createSignal3, onCleanup, onMount } from "solid-js";
+
+// src/ui/clipboard.ts
+import { spawnSync } from "child_process";
+function copyToClipboard(text) {
+  const candidates = process.platform === "darwin" ? [["pbcopy", []]] : process.platform === "win32" ? [["clip", []]] : [
+    ["wl-copy", []],
+    ["xclip", ["-selection", "clipboard"]],
+    ["xsel", ["--clipboard", "--input"]]
+  ];
+  for (const [cmd, args] of candidates) {
+    try {
+      const res = spawnSync(cmd, args, {
+        input: text,
+        encoding: "utf8",
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: 1500
+      });
+      if (res.status === 0)
+        return true;
+    } catch {}
+  }
+  return false;
+}
+
+// src/ui/StatusSlots.tsx
 var SLOT_POLL_INTERVAL_MS = 20000;
 var [sharedStatus, setSharedStatus] = createSignal3(null);
 var activeSubscribers = 0;
@@ -2525,12 +2643,123 @@ function subscribeSharedGatewayStatus(context) {
     }
   };
 }
-function MgySidebarSlot() {
+function MgyPromptFooterSlot(props) {
   const context = usePlugin5();
+  const rpc = createTypedMgyRpc(context.client, () => context.location ?? context.data.location.default());
+  const [autoState, setAutoState] = createSignal3(null);
+  const [toggling, setToggling] = createSignal3(false);
+  const isMgyModel = () => context.ui.model.current()?.providerID === "mgy";
+  const refreshAuto = async (sid) => {
+    try {
+      const st = await rpc.autoApproveGet(sid ? {
+        sessionID: sid
+      } : {});
+      setAutoState(st);
+    } catch {}
+  };
+  createEffect4(() => {
+    const sid = props.sessionID;
+    if (!isMgyModel())
+      return;
+    refreshAuto(sid);
+  });
+  onMount(() => {
+    const unsub = rpc.on("autoApprove.updated", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const payload = event.data;
+      const sid = props.sessionID;
+      if (!payload.sessionID || !sid || payload.sessionID === sid) {
+        refreshAuto(sid);
+      }
+    });
+    onCleanup(unsub);
+  });
+  const toggle = async () => {
+    if (toggling())
+      return;
+    setToggling(true);
+    try {
+      const sid = props.sessionID;
+      const currentEffective = Boolean(autoState()?.effective);
+      const next = await rpc.autoApproveSet({
+        ...sid ? {
+          sessionID: sid
+        } : {},
+        enabled: !currentEffective,
+        scope: sid ? "session" : "global"
+      });
+      setAutoState(next);
+      context.ui.toast.show({
+        title: "Multigravity permissions",
+        message: next.effective ? `Auto-approve ON (${sid ? "this session" : "global"})` : `Auto-approve OFF (${sid ? "this session" : "global"})`,
+        variant: next.effective ? "warning" : "info",
+        duration: 2500
+      });
+    } catch (err) {
+      context.ui.toast.show({
+        title: "Multigravity",
+        message: `Failed to toggle auto-approve: ${err instanceof Error ? err.message : String(err)}`,
+        variant: "error"
+      });
+    } finally {
+      setToggling(false);
+    }
+  };
+  const label = () => autoState()?.effective ? "mgy:auto" : "mgy:ask";
+  const fg = () => autoState()?.effective ? context.theme.text.feedback.warning.base : context.theme.text.muted;
+  return _$createComponent5(Show5, {
+    get when() {
+      return isMgyModel();
+    },
+    get children() {
+      var _el$ = _$createElement5("box"), _el$2 = _$createElement5("text");
+      _$insertNode5(_el$, _el$2);
+      _$setProp5(_el$, "flexShrink", 0);
+      _$setProp5(_el$, "onMouseDown", () => void toggle());
+      _$setProp5(_el$2, "wrapMode", "none");
+      _$insert5(_el$2, () => ` \xB7 ${label()}`);
+      _$effect5((_$p) => _$setProp5(_el$2, "fg", fg(), _$p));
+      return _el$;
+    }
+  });
+}
+function MgySidebarSlot(props) {
+  const context = usePlugin5();
+  const rpc = createTypedMgyRpc(context.client, () => context.location ?? context.data.location.default());
+  const [autoState, setAutoState] = createSignal3(null);
+  const refreshAuto = async (sid) => {
+    try {
+      const st = await rpc.autoApproveGet(sid ? {
+        sessionID: sid
+      } : {});
+      setAutoState(st);
+    } catch {}
+  };
   onMount(() => {
     const release = subscribeSharedGatewayStatus(context);
-    onCleanup(release);
+    const unsubAuto = rpc.on("autoApprove.updated", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const payload = event.data;
+      const sid = props.sessionID;
+      if (!payload.sessionID || !sid || payload.sessionID === sid) {
+        refreshAuto(sid);
+      }
+    });
+    onCleanup(() => {
+      release();
+      unsubAuto();
+    });
   });
+  createEffect4(() => {
+    const sid = props.sessionID;
+    context.ui.model.current()?.providerID;
+    refreshAuto(sid);
+  });
+  const isMgyActive = () => context.ui.model.current()?.providerID === "mgy" || Boolean(autoState()?.cascadeId);
   const stateColor = () => {
     const st = sharedStatus();
     if (!st)
@@ -2562,30 +2791,98 @@ function MgySidebarSlot() {
       parts.push(`${st.summary.errorCount} err`);
     return `mgy: ${parts.join(" \xB7 ")}`;
   };
-  return (() => {
-    var _el$ = _$createElement5("box"), _el$2 = _$createElement5("text"), _el$3 = _$createElement5("text");
-    _$insertNode5(_el$, _el$2);
-    _$insertNode5(_el$, _el$3);
-    _$setProp5(_el$, "flexDirection", "column");
-    _$setProp5(_el$, "paddingLeft", 1);
-    _$setProp5(_el$, "paddingRight", 1);
-    _$setProp5(_el$, "marginTop", 1);
-    _$setProp5(_el$, "onMouseDown", () => context.ui.router.navigate({
-      type: "plugin",
-      name: "mgy"
-    }));
-    _$insert5(_el$2, label);
-    _$insertNode5(_el$3, _$createTextNode5(`/mgy to open`));
-    _$effect5((_p$) => {
-      var _v$ = stateColor(), _v$2 = context.theme.text.faint;
-      _v$ !== _p$.e && (_p$.e = _$setProp5(_el$2, "fg", _v$, _p$.e));
-      _v$2 !== _p$.t && (_p$.t = _$setProp5(_el$3, "fg", _v$2, _p$.t));
-      return _p$;
-    }, {
-      e: undefined,
-      t: undefined
+  const toggleAuto = async () => {
+    const sid = props.sessionID;
+    const nextEnabled = !Boolean(autoState()?.effective);
+    try {
+      const next = await rpc.autoApproveSet({
+        ...sid ? {
+          sessionID: sid
+        } : {},
+        enabled: nextEnabled,
+        scope: sid ? "session" : "global"
+      });
+      setAutoState(next);
+      context.ui.toast.show({
+        title: "Multigravity permissions",
+        message: next.effective ? "Auto-approve ON (this session)" : "Auto-approve OFF (this session)",
+        variant: next.effective ? "warning" : "info",
+        duration: 2500
+      });
+    } catch {}
+  };
+  const copyAttachCmd = async () => {
+    const cid = autoState()?.cascadeId;
+    if (!cid)
+      return;
+    const cmd = `mgy-cli --attach ${cid}`;
+    const ok = await copyToClipboard(cmd);
+    context.ui.toast.show({
+      title: "Multigravity",
+      message: ok ? `Copied: ${cmd}` : cmd,
+      variant: ok ? "success" : "info",
+      duration: 2500
     });
-    return _el$;
+  };
+  return (() => {
+    var _el$3 = _$createElement5("box"), _el$4 = _$createElement5("box"), _el$5 = _$createElement5("text");
+    _$insertNode5(_el$3, _el$4);
+    _$setProp5(_el$3, "flexDirection", "column");
+    _$setProp5(_el$3, "paddingLeft", 1);
+    _$setProp5(_el$3, "paddingRight", 1);
+    _$setProp5(_el$3, "marginTop", 1);
+    _$insertNode5(_el$4, _el$5);
+    _$setProp5(_el$4, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
+    _$insert5(_el$5, label);
+    _$insert5(_el$3, _$createComponent5(Show5, {
+      get when() {
+        return isMgyActive();
+      },
+      get fallback() {
+        return (() => {
+          var _el$1 = _$createElement5("box"), _el$10 = _$createElement5("text");
+          _$insertNode5(_el$1, _el$10);
+          _$setProp5(_el$1, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
+          _$insertNode5(_el$10, _$createTextNode5(`/mgy to attach \xB7 /mgy-board`));
+          _$effect5((_$p) => _$setProp5(_el$10, "fg", context.theme.text.faint, _$p));
+          return _el$1;
+        })();
+      },
+      get children() {
+        return [_$createComponent5(Show5, {
+          get when() {
+            return autoState()?.cascadeId;
+          },
+          children: (cid) => (() => {
+            var _el$12 = _$createElement5("box"), _el$13 = _$createElement5("text");
+            _$insertNode5(_el$12, _el$13);
+            _$setProp5(_el$12, "onMouseDown", () => void copyAttachCmd());
+            _$insert5(_el$13, () => `cascade ${cid().slice(0, 8)} (click to copy)`);
+            _$effect5((_$p) => _$setProp5(_el$13, "fg", context.theme.text.muted, _$p));
+            return _el$12;
+          })()
+        }), (() => {
+          var _el$6 = _$createElement5("box"), _el$7 = _$createElement5("text");
+          _$insertNode5(_el$6, _el$7);
+          _$setProp5(_el$6, "onMouseDown", () => void toggleAuto());
+          _$insert5(_el$7, () => autoState()?.effective ? "auto-approve: ON (click to ask)" : "auto-approve: off (click to enable)");
+          _$effect5((_$p) => _$setProp5(_el$7, "fg", autoState()?.effective ? context.theme.text.feedback.warning.base : context.theme.text.faint, _$p));
+          return _el$6;
+        })(), (() => {
+          var _el$8 = _$createElement5("box"), _el$9 = _$createElement5("text");
+          _$insertNode5(_el$8, _el$9);
+          _$setProp5(_el$8, "onMouseDown", () => context.ui.router.navigate({
+            type: "plugin",
+            name: "mgy-board"
+          }));
+          _$insertNode5(_el$9, _$createTextNode5(`open /mgy-board`));
+          _$effect5((_$p) => _$setProp5(_el$9, "fg", context.theme.text.faint, _$p));
+          return _el$8;
+        })()];
+      }
+    }), null);
+    _$effect5((_$p) => _$setProp5(_el$5, "fg", stateColor(), _$p));
+    return _el$3;
   })();
 }
 function MgyHomeFooterSlot() {
@@ -2626,35 +2923,16 @@ function MgyHomeFooterSlot() {
       return summaryText();
     },
     get children() {
-      var _el$5 = _$createElement5("text");
-      _$insert5(_el$5, () => ` \xB7 ${summaryText()}`);
-      _$effect5((_$p) => _$setProp5(_el$5, "fg", fg(), _$p));
-      return _el$5;
+      var _el$14 = _$createElement5("box"), _el$15 = _$createElement5("text");
+      _$insertNode5(_el$14, _el$15);
+      _$setProp5(_el$14, "flexShrink", 0);
+      _$setProp5(_el$14, "onMouseDown", () => context.keymap.dispatch("mgy.open"));
+      _$setProp5(_el$15, "wrapMode", "none");
+      _$insert5(_el$15, () => ` \xB7 ${summaryText()}`);
+      _$effect5((_$p) => _$setProp5(_el$15, "fg", fg(), _$p));
+      return _el$14;
     }
   });
-}
-
-// src/ui/clipboard.ts
-import { spawnSync } from "child_process";
-function copyToClipboard(text) {
-  const candidates = process.platform === "darwin" ? [["pbcopy", []]] : process.platform === "win32" ? [["clip", []]] : [
-    ["wl-copy", []],
-    ["xclip", ["-selection", "clipboard"]],
-    ["xsel", ["--clipboard", "--input"]]
-  ];
-  for (const [cmd, args] of candidates) {
-    try {
-      const res = spawnSync(cmd, args, {
-        input: text,
-        encoding: "utf8",
-        stdio: ["pipe", "ignore", "ignore"],
-        timeout: 1500
-      });
-      if (res.status === 0)
-        return true;
-    } catch {}
-  }
-  return false;
 }
 
 // src/ui/MgyApp.tsx
@@ -2724,7 +3002,7 @@ function MgyApp(props) {
   const isWide = () => termWidth() >= WIDE_BREAKPOINT;
   const listWidth = () => isWide() ? Math.min(38, Math.max(28, Math.floor(termWidth() * 0.28))) : termWidth();
   const chatWidth = () => isWide() ? Math.max(40, termWidth() - listWidth()) : termWidth();
-  createEffect4(() => {
+  createEffect5(() => {
     context.themeMode;
     const next = buildSyntaxStyle(context.theme, context.renderer.nativeScene);
     setSyntaxStyle(next);
@@ -2908,7 +3186,7 @@ function MgyApp(props) {
     });
     setFocusZone("composer");
   };
-  createEffect4(() => {
+  createEffect5(() => {
     const cid = activeCascadeId();
     const limit = pane.historyLimit;
     if (!cid)
@@ -2976,7 +3254,7 @@ function MgyApp(props) {
     });
     loadSessions();
   };
-  createEffect4(() => {
+  createEffect5(() => {
     scope();
     pane.searchQuery;
     loadSessions();
@@ -3284,8 +3562,8 @@ function MgyApp(props) {
     setDialogOpen(true);
     try {
       await context.ui.dialog.alert({
-        title: "Multigravity (/mgy) shortcuts & commands",
-        message: ["Composer local commands (// escapes so /plan etc. go to agy):", "  //new [prompt]   start a new session in this workspace", "  //history [N]    load N messages", "  //model          open model picker", "  //proceed        proceed with pending plan", "  //stop           stop running cascade tree", "  //copy           copy `mgy-cli --attach <id>`", "  //delete         delete active session (confirmed)", "  //list           focus/toggle session browser", "  //refresh        refresh gateway status & sessions", "  //back           return to OpenCode", "", "Global shortcuts in /mgy:", "  Ctrl+N new \xB7 Ctrl+M model \xB7 Ctrl+X stop \xB7 Ctrl+P proceed", "  Ctrl+L toggle list \xB7 Ctrl+R refresh \xB7 Ctrl+Y copy CLI \xB7 Esc unfocus/exit", "Nav mode (after Esc): i composer \xB7 / search \xB7 j/k move/scroll \xB7 f scope \xB7 d delete \xB7 q back"].join(`
+        title: "Multigravity (/mgy-board) shortcuts & commands",
+        message: ["Composer local commands (// escapes so /plan etc. go to agy):", "  //new [prompt]   start a new session in this workspace", "  //history [N]    load N messages", "  //model          open model picker", "  //proceed        proceed with pending plan", "  //stop           stop running cascade tree", "  //copy           copy `mgy-cli --attach <id>`", "  //delete         delete active session (confirmed)", "  //list           focus/toggle session browser", "  //refresh        refresh gateway status & sessions", "  //back           return to OpenCode", "", "Global shortcuts in /mgy-board:", "  Ctrl+N new \xB7 Ctrl+M model \xB7 Ctrl+X stop \xB7 Ctrl+P proceed", "  Ctrl+L toggle list \xB7 Ctrl+R refresh \xB7 Ctrl+Y copy CLI \xB7 Esc unfocus/exit", "Nav mode (after Esc): i composer \xB7 / search \xB7 j/k move/scroll \xB7 f scope \xB7 d delete \xB7 q back"].join(`
 `)
       });
     } finally {
@@ -3925,7 +4203,7 @@ function MgyApp(props) {
     _$setProp6(_el$8, "paddingRight", 1);
     _$insert6(_el$9, () => truncate(`${shortDirName(canonicalDir())} \xB7 ${focusZone()} \xB7 ${isWide() ? "Ctrl+L list" : "Ctrl+L sessions/chat"} \xB7 i compose \xB7 Esc back`, Math.max(20, termWidth() - 24)));
     _$insert6(_el$0, (() => {
-      var _c$ = _$memo5(() => !!gatewayStatus()?.connected);
+      var _c$ = _$memo6(() => !!gatewayStatus()?.connected);
       return () => _c$() ? `mgy v${gatewayStatus()?.gatewayVersion || "?"} \xB7 ${gatewayStatus()?.summary.totalActive ?? 0}` : "mgy offline";
     })());
     _$effect6((_p$) => {
@@ -3946,20 +4224,267 @@ function MgyApp(props) {
 }
 
 // src/tui.tsx
+var PICKER_NEW_VALUE = "__mgy_new__";
+var PICKER_BOARD_VALUE = "__mgy_board__";
+function statusTag(s) {
+  switch (s.resolvedStatus) {
+    case "ACTION":
+      return "[ACTION]";
+    case "RUNNING":
+      return "[RUN]";
+    case "ERROR":
+      return "[ERR]";
+    default:
+      return "[IDLE]";
+  }
+}
 var tui_default = Plugin.define({
   id: "mgy.tui",
   setup(context) {
+    const rpc = createTypedMgyRpc(context.client, () => context.location ?? context.data.location.default());
+    const resolveWorkspaceDir = () => canonicalizeDir((context.location ?? context.data.location.default())?.directory);
+    const currentSessionID = () => {
+      const route = context.ui.router.current();
+      return route.type === "session" ? route.sessionID : undefined;
+    };
+    const openNativeSession = async (cascadeId) => {
+      const workspaceDir = resolveWorkspaceDir();
+      try {
+        const res = await rpc.sessionAttachNative({
+          ...cascadeId ? {
+            cascadeId
+          } : {},
+          workspaceDir
+        });
+        context.ui.router.navigate({
+          type: "session",
+          sessionID: res.sessionID
+        });
+        if (cascadeId) {
+          const short = cascadeId.slice(0, 8);
+          const detail = typeof res.stepCount === "number" && res.stepCount > 0 ? ` (${res.stepCount} steps \xB7 ${res.resolvedStatus ?? "IDLE"})` : "";
+          context.ui.toast.show({
+            title: "Multigravity",
+            message: res.created ? `Attached cascade ${short}${detail}` : `Switched to cascade ${short}`,
+            variant: "info",
+            duration: 3000
+          });
+        } else {
+          context.ui.toast.show({
+            title: "Multigravity",
+            message: "New agy session ready (model: mgy/default)",
+            variant: "success",
+            duration: 2500
+          });
+        }
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Multigravity",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+      }
+    };
+    const openSessionPicker = async (rawArg) => {
+      const arg = (rawArg ?? "").trim();
+      const workspaceDir = resolveWorkspaceDir();
+      if (arg.toLowerCase() === "new") {
+        await openNativeSession();
+        return;
+      }
+      if (arg.toLowerCase() === "board") {
+        context.ui.router.navigate({
+          type: "plugin",
+          name: "mgy-board"
+        });
+        return;
+      }
+      let sessions = [];
+      try {
+        const res = await rpc.sessionsList({
+          workspaceDir,
+          scope: "all"
+        });
+        sessions = res.sessions;
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Multigravity gateway offline",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return;
+      }
+      if (arg) {
+        const lower = arg.toLowerCase();
+        const exact = sessions.find((s) => s.cascadeId.toLowerCase() === lower);
+        const prefix = exact || sessions.find((s) => s.cascadeId.toLowerCase().startsWith(lower)) || sessions.find((s) => s.title.toLowerCase().includes(lower));
+        if (prefix) {
+          await openNativeSession(prefix.cascadeId);
+          return;
+        }
+        context.ui.toast.show({
+          title: "Multigravity",
+          message: `No cascade matching "${arg}". Opening session picker\u2026`,
+          variant: "warning",
+          duration: 2500
+        });
+      }
+      const options = [{
+        title: "+ New agy session",
+        value: PICKER_NEW_VALUE,
+        category: "Actions",
+        description: "Start a new native OpenCode session backed by mgy/default"
+      }, {
+        title: "Open full /mgy-board dashboard",
+        value: PICKER_BOARD_VALUE,
+        category: "Actions",
+        description: "Multi-session split board with full transcript & approval overlay"
+      }];
+      const ordered = [...sessions].sort((a, b) => {
+        const aLocal = (a.cwdMatchRank ?? 0) > 0 ? 1 : 0;
+        const bLocal = (b.cwdMatchRank ?? 0) > 0 ? 1 : 0;
+        if (aLocal !== bLocal)
+          return bLocal - aLocal;
+        return String(b.lastModifiedTime).localeCompare(String(a.lastModifiedTime));
+      });
+      for (const s of ordered) {
+        const ws = s.repoName || s.workspaceName || "";
+        const branch = s.currentBranch ? `@${s.currentBranch}` : "";
+        const meta = [ws + branch, `${s.stepCount} steps`, s.cascadeId.slice(0, 8)].filter(Boolean).join(" \xB7 ");
+        options.push({
+          title: `${statusTag(s)} ${truncate(s.title, 64)}`,
+          value: s.cascadeId,
+          category: (s.cwdMatchRank ?? 0) > 0 ? "Current Workspace" : "Other Workspaces",
+          description: meta,
+          footer: formatShortAge(s.lastModifiedTime)
+        });
+      }
+      const picked = await context.ui.dialog.select({
+        title: "Multigravity (agy) Sessions",
+        placeholder: "Filter cascades by title, repo, or ID\u2026",
+        options
+      });
+      if (!picked)
+        return;
+      if (picked === PICKER_NEW_VALUE) {
+        await openNativeSession();
+        return;
+      }
+      if (picked === PICKER_BOARD_VALUE) {
+        context.ui.router.navigate({
+          type: "plugin",
+          name: "mgy-board"
+        });
+        return;
+      }
+      await openNativeSession(picked);
+    };
+    const handleAutoApproveCommand = async (rawArg) => {
+      const arg = (rawArg ?? "").trim().toLowerCase();
+      const sid = currentSessionID();
+      try {
+        const current = await rpc.autoApproveGet(sid ? {
+          sessionID: sid
+        } : {});
+        if (arg === "menu" || arg === "settings") {
+          const picked = await context.ui.dialog.select({
+            title: "Multigravity Auto-Approve Permissions",
+            placeholder: "Choose session or global auto-approve setting\u2026",
+            options: [...sid ? [{
+              title: `This session: ON${current.sessionEnabled === true ? " (active)" : ""}`,
+              value: "session:on",
+              category: "Current Session",
+              description: "Auto-approve permission & command prompts in this session only"
+            }, {
+              title: `This session: OFF${current.sessionEnabled === false ? " (active)" : ""}`,
+              value: "session:off",
+              category: "Current Session",
+              description: "Prompt interactively via OpenCode's native question modal"
+            }] : [], {
+              title: `Global default: ON${current.globalEnabled ? " (active)" : ""}`,
+              value: "global:on",
+              category: "Global Default",
+              description: "Auto-approve permissions by default across all mgy sessions"
+            }, {
+              title: `Global default: OFF${!current.globalEnabled ? " (active)" : ""}`,
+              value: "global:off",
+              category: "Global Default",
+              description: "Ask interactively by default across all mgy sessions"
+            }]
+          });
+          if (!picked)
+            return;
+          const [scopePart, valPart] = picked.split(":");
+          const scope = scopePart === "global" ? "global" : "session";
+          const enabled = valPart === "on";
+          const next = await rpc.autoApproveSet({
+            ...sid ? {
+              sessionID: sid
+            } : {},
+            enabled,
+            scope
+          });
+          context.ui.toast.show({
+            title: "Multigravity permissions",
+            message: `Auto-approve ${next.effective ? "ON" : "OFF"} (${scope})`,
+            variant: next.effective ? "warning" : "info",
+            duration: 2500
+          });
+          return;
+        }
+        const tokens = arg ? arg.split(/\s+/) : [];
+        let scope = sid ? "session" : "global";
+        let enabled;
+        if (tokens[0] === "global") {
+          scope = "global";
+          enabled = tokens[1] === "on" || tokens[1] === "true" ? true : tokens[1] === "off" || tokens[1] === "false" ? false : !current.globalEnabled;
+        } else if (tokens[0] === "on" || tokens[0] === "true") {
+          enabled = true;
+        } else if (tokens[0] === "off" || tokens[0] === "false") {
+          enabled = false;
+        } else {
+          enabled = !current.effective;
+        }
+        const next = await rpc.autoApproveSet({
+          ...sid ? {
+            sessionID: sid
+          } : {},
+          enabled,
+          scope
+        });
+        context.ui.toast.show({
+          title: "Multigravity permissions",
+          message: next.effective ? `Auto-approve ON (${scope === "global" ? "global default" : "this session"})` : `Auto-approve OFF (${scope === "global" ? "global default" : "this session"})`,
+          variant: next.effective ? "warning" : "info",
+          duration: 2500
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Multigravity",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+      }
+    };
     const unregisterRoute = context.ui.router.register({
-      name: "mgy",
+      name: "mgy-board",
       render: (input) => _$createComponent7(MgyApp, {
         get initialData() {
           return input.data;
         }
       })
     });
+    const unregisterPromptFooter = context.ui.slot({
+      append: "prompt.footer.status",
+      render: (input) => _$createComponent7(MgyPromptFooterSlot, input)
+    });
     const unregisterSidebar = context.ui.slot({
       append: "sidebar.content",
-      render: () => _$createComponent7(MgySidebarSlot, {})
+      render: (input) => _$createComponent7(MgySidebarSlot, {
+        get sessionID() {
+          return input.sessionID;
+        }
+      })
     });
     const unregisterFooter = context.ui.slot({
       append: "home.footer.status",
@@ -3970,44 +4495,59 @@ var tui_default = Plugin.define({
       priority: 10,
       commands: [{
         id: "mgy.open",
-        title: "Multigravity: open agy sessions",
+        title: "Multigravity: open agy session (native)",
         group: "Multigravity",
-        description: "Open live Multigravity (mgy) / Antigravity CLI sessions",
+        description: "Pick or create a live Multigravity (agy) cascade in OpenCode's native session UI",
         palette: true,
         suggested: true,
         slash: {
           name: "mgy",
           arguments: true
         },
-        run: (input) => {
-          const arg = (input ?? "").trim();
-          context.ui.router.navigate({
-            type: "plugin",
-            name: "mgy",
-            data: arg ? {
-              arg
-            } : undefined
-          });
-        }
+        run: (input) => void openSessionPicker(input)
       }, {
         id: "mgy.new",
         title: "Multigravity: new agy session",
         group: "Multigravity",
-        description: "Start a new agy session in the current OpenCode workspace",
+        description: "Start a new native OpenCode session backed by mgy/default",
         palette: true,
-        run: () => {
+        run: () => void openNativeSession()
+      }, {
+        id: "mgy.auto-approve",
+        title: "Multigravity: toggle auto-approve permissions",
+        group: "Multigravity",
+        description: "Toggle auto-approve for mgy permissions/commands (on | off | global | menu)",
+        palette: true,
+        slash: {
+          name: "mgy-auto",
+          arguments: true
+        },
+        run: (input) => void handleAutoApproveCommand(input)
+      }, {
+        id: "mgy.board",
+        title: "Multigravity: open custom /mgy-board dashboard",
+        group: "Multigravity",
+        description: "Open the full-screen multi-session Multigravity dashboard",
+        palette: true,
+        slash: {
+          name: "mgy-board",
+          arguments: true
+        },
+        run: (input) => {
+          const arg = (input ?? "").trim();
           context.ui.router.navigate({
             type: "plugin",
-            name: "mgy",
-            data: {
-              arg: "new"
-            }
+            name: "mgy-board",
+            data: arg ? {
+              arg
+            } : undefined
           });
         }
       }]
     }));
     return () => {
       unregisterRoute();
+      unregisterPromptFooter();
       unregisterSidebar();
       unregisterFooter();
     };

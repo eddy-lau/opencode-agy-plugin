@@ -3,6 +3,8 @@ import path from "node:path"
 import type { usePlugin } from "@opencode/plugin/tui"
 import {
   MgyRpc,
+  type RpcAttachNativeResponse,
+  type RpcAutoApproveState,
   type RpcGatewayStatus,
   type RpcModelsResponse,
   type RpcPendingInteraction,
@@ -82,6 +84,17 @@ export interface TypedMgyRpcClient {
   unwatch(input: { clientId: string; cascadeId?: string }): Promise<{ ok: boolean }>
   modelsList(input?: { force?: boolean }): Promise<RpcModelsResponse>
   slashCommandsList(input?: { force?: boolean }): Promise<{ commands: RpcSlashCommand[] }>
+  sessionAttachNative(input?: {
+    cascadeId?: string
+    workspaceDir?: string
+    model?: string
+  }): Promise<RpcAttachNativeResponse>
+  autoApproveGet(input?: { sessionID?: string }): Promise<RpcAutoApproveState>
+  autoApproveSet(input: {
+    sessionID?: string
+    enabled: boolean
+    scope: "session" | "global"
+  }): Promise<RpcAutoApproveState>
   on(
     name: "session.updated",
     handler: (
@@ -110,6 +123,10 @@ export interface TypedMgyRpcClient {
     handler: (
       event: RpcEventEnvelope<{ cascadeId: string; historyEpoch?: string; message: string; code?: string }>
     ) => void
+  ): () => void
+  on(
+    name: "autoApprove.updated",
+    handler: (event: RpcEventEnvelope<RpcAutoApproveState>) => void
   ): () => void
 }
 
@@ -160,6 +177,12 @@ export function createTypedMgyRpc(
     modelsList: (input = {}) => raw.modelsList(input, opts()) as Promise<RpcModelsResponse>,
     slashCommandsList: (input = {}) =>
       raw.slashCommandsList(input, opts()) as Promise<{ commands: RpcSlashCommand[] }>,
+    sessionAttachNative: (input = {}) =>
+      raw.sessionAttachNative(input, opts()) as Promise<RpcAttachNativeResponse>,
+    autoApproveGet: (input = {}) =>
+      raw.autoApproveGet(input, opts()) as Promise<RpcAutoApproveState>,
+    autoApproveSet: (input) =>
+      raw.autoApproveSet(input, opts()) as Promise<RpcAutoApproveState>,
     on(name: any, handler: any) {
       return raw.events.on(name, (event: any) => handler(event))
     },
