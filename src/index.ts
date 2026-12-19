@@ -1,13 +1,10 @@
 import { Model, Plugin, Provider, type Plugin as PluginAPI } from "@opencode/plugin"
 import { GatewayError, canonicalizePath, type ModelRecord, type SlashCommand } from "./acp/index.js"
 import {
-  WatcherManager,
   createAgyServerClient,
   filterAndSortSessions,
   sanitizeInteractionForRpc,
-  sanitizeSnapshotForRpc,
   sanitizeStatusForRpc,
-  type WatcherEventsSink,
 } from "./gateway.ts"
 import {
   handleAgyInteraction,
@@ -19,8 +16,10 @@ import {
   AGY_AISDK_PACKAGE_NAME,
   AGY_DEFAULT_MODEL_ID,
   AGY_PROVIDER_ID,
+  VALID_ACP_MODES,
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
+  normalizeAcpMode,
 } from "./provider.ts"
 import {
   AgyRpc,
@@ -151,6 +150,11 @@ export function resolveModelContextLimit(
   return DEFAULT_FALLBACK_CONTEXT_TOKENS
 }
 
+const AGY_MODEL_VARIANTS = [
+  { id: Model.VariantID.make("accept-edits") },
+  { id: Model.VariantID.make("auto") },
+]
+
 function buildProviderModels(
   providerID: ReturnType<typeof Provider.ID.make>,
   gatewayModels: ModelRecord[],
@@ -168,6 +172,7 @@ function buildProviderModels(
     ...Model.Info.default(providerID, Model.ID.make(AGY_DEFAULT_MODEL_ID)),
     name: defaultName,
     capabilities: { tools: false, input: ["text", "image"], output: ["text"] },
+    variants: AGY_MODEL_VARIANTS,
     limit: {
       context: resolveModelContextLimit(AGY_DEFAULT_MODEL_ID, gatewayModels, opts),
       output: 32_000,
@@ -188,6 +193,7 @@ function buildProviderModels(
         input: m.supportsImages ? ["text", "image"] : ["text"],
         output: ["text"],
       },
+      variants: AGY_MODEL_VARIANTS,
       limit: {
         context: resolveModelContextLimit(id, gatewayModels, opts),
         output: 32_000,
@@ -222,7 +228,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  *    sessions while `agy` owns 100% of tools, context, approvals, and agentic loops.
  * 2. Strictly interactive OpenCode `question` UI routing for `agy` permissions/questions/plan proceed.
  * 3. Slash commands (`/agy:plan`, `/agy:boost`, `/agy:compact`, `/agy:proceed`, etc.).
- * 4. Full RPC bridge powering `/agy`, `/agy-traffic`, `/agy-approve`, and `/agy-board`.
+ * 4. Full RPC bridge powering `/agy`, `/agy-mode`, `/agy-traffic`, and `/agy-approve`.
  *
  * All workspace identity comes from explicit RPC `workspaceDir` or `ctx.location.directory`
  * (never `process.cwd()`).
@@ -247,8 +253,10 @@ export default Plugin.define({
 
     // TrajectoryId lookup cache populated from session lists (fallback for interaction payloads)
     const trajectoryIdByCascade = new Map<string, string>()
-    // Sessions flagged by `session.hook("context")` or `sessionAttachNative` for unsolicited iOS sync
+    // Sessions flagged by `session.hook("context")` or `sessionAttachNative` for sync turns
     const pendingIosSync = new Set<string>()
+    // Explicit `/agy-mode` selection queued before turn 1 creates an ACP session
+    const pendingModeBySession = new Map<string, string>()
     // Live pending interactions / plan-proceed prompts active on native OpenCode sessions
     const activePendingBySession = new Map<string, RpcPendingInteractionState>()
     // Live effective context limits observed from `agy`'s `contextMeter.maxTokens` (e.g. 512k vs 1M catalog max)
@@ -301,17 +309,6 @@ export default Plugin.define({
       traffic,
     })
 
-    const eventsSink: WatcherEventsSink = {
-      emit(name: string, data: unknown) {
-        if (!registration) return
-        return (registration.events.emit as (n: string, d: Record<string, unknown>) => Promise<void>)(
-          name,
-          data as Record<string, unknown>,
-        )
-      },
-    }
-    const watchers = new WatcherManager(client, eventsSink)
-
     function resolveDir(explicit?: string): string {
       const target = typeof explicit === "string" && explicit.trim() ? explicit.trim() : defaultDir
       return canonicalizePath(target)
@@ -324,6 +321,9 @@ export default Plugin.define({
       const binding = sessionMap.getBySession(sessionID)
       if (binding?.cascadeId) out.cascadeId = binding.cascadeId
       if (binding?.title) out.title = binding.title
+      const liveMode = binding?.cascadeId ? client.getCachedSnapshot(binding.cascadeId)?.currentModeId : undefined
+      const mode = pendingModeBySession.get(sessionID) || liveMode || binding?.mode
+      if (mode) out.mode = mode
       return out
     }
 
@@ -336,9 +336,9 @@ export default Plugin.define({
     }
 
     const cleanup = async () => {
-      watchers.dispose()
       traffic.dispose()
       activePendingBySession.clear()
+      pendingModeBySession.clear()
       for (const fn of cleanups.splice(0).reverse()) {
         try {
           await fn()
@@ -395,6 +395,14 @@ export default Plugin.define({
               title,
             })
             .catch(() => {})
+        },
+        consumePendingMode: (sessionID) => {
+          const pending = pendingModeBySession.get(sessionID)
+          if (pending) pendingModeBySession.delete(sessionID)
+          return pending
+        },
+        onModeChanged: ({ sessionID }) => {
+          emitSessionBound(sessionID)
         },
         onContextMeterObserved: ({ modelId, maxTokens }) => {
           syncObservedContextLimit(modelId, maxTokens)
@@ -538,6 +546,12 @@ export default Plugin.define({
           event.headers["x-agy-session"] = sid
           event.headers["x-agy-kind"] = event.kind
           event.headers["x-agy-workspace"] = defaultDir
+          if (event.agent) {
+            event.headers["x-agy-agent"] = String(event.agent)
+          }
+          if (event.model.variant) {
+            event.headers["x-agy-mode-variant"] = String(event.model.variant)
+          }
           if (event.kind === "primary" && pendingIosSync.delete(sid)) {
             event.headers["x-agy-sync"] = "1"
           }
@@ -633,14 +647,33 @@ export default Plugin.define({
 
         editor.add({
           name: "agy:proceed",
-          description: "Proceed with a paused agy implementation plan on the bound cascade",
+          description: "Proceed with a paused agy implementation plan on the bound session",
           execute: async ({ sessionID }) => {
             const sid = String(sessionID)
             const bound = sessionMap.getBySession(sid)
             if (!bound?.cascadeId) {
-              throw new Error("This OpenCode session is not bound to a Antigravity (agy) cascade yet.")
+              throw new Error("This OpenCode session is not bound to an Antigravity (agy) session yet.")
             }
-            await client.proceedPlan({ cascadeId: bound.cascadeId })
+            const restoreMode = bound.nonPlanMode && bound.nonPlanMode !== "plan" ? bound.nonPlanMode : "default"
+            await client.proceedPlan({ cascadeId: bound.cascadeId, restoreMode })
+            sessionMap.update(sid, { mode: restoreMode })
+            emitSessionBound(sid)
+            // Keep OpenCode's agent/variant 1-to-1 with the restored execution mode
+            await ctx.session.switchAgent({ sessionID, agent: "build" as never }).catch(() => {})
+            const sessionInfo = await ctx.session.get({ sessionID }).catch(() => undefined)
+            const curModel = (sessionInfo as { model?: { providerID?: string; id?: string } } | undefined)?.model
+            if (curModel?.providerID === AGY_PROVIDER_ID) {
+              await ctx.session
+                .switchModel({
+                  sessionID,
+                  model: {
+                    providerID: AGY_PROVIDER_ID,
+                    id: curModel.id || AGY_DEFAULT_MODEL_ID,
+                    ...(restoreMode !== "default" ? { variant: restoreMode } : {}),
+                  } as never,
+                })
+                .catch(() => {})
+            }
             await ctx.session.synthetic({
               sessionID,
               text: "[Proceeding with agy plan]",
@@ -713,95 +746,6 @@ export default Plugin.define({
           }
         },
 
-        async sessionMessages(input, rpcCtx) {
-          const req = input as {
-            cascadeId: string
-            limit?: number
-            offset?: number
-            afterOffset?: number
-          }
-          try {
-            const payload = await client.getMessages(req.cascadeId, {
-              limit: req.limit,
-              offset: req.offset,
-              afterOffset: req.afterOffset,
-            })
-            if (payload.trajectoryId) trajectoryIdByCascade.set(req.cascadeId, payload.trajectoryId)
-            return sanitizeSnapshotForRpc(payload)
-          } catch (err) {
-            const mapped = mapGatewayError(err)
-            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
-          }
-        },
-
-        async sessionCreate(input, rpcCtx) {
-          const req = (input || {}) as {
-            workspaceDir?: string
-            prompt?: string
-            model?: string
-          }
-          try {
-            const workspaceDir = resolveDir(req.workspaceDir)
-            const created = await client.createSession({
-              workspaceDir,
-              prompt: req.prompt ?? "",
-              model: req.model,
-            })
-            const out: { cascadeId: string; workspaceUri: string; model?: string; isSlash: boolean } = {
-              cascadeId: created.cascadeId,
-              workspaceUri: created.workspaceUri,
-              isSlash: created.isSlash,
-            }
-            if (created.model) out.model = created.model
-            return out
-          } catch (err) {
-            const mapped = mapGatewayError(err)
-            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
-          }
-        },
-
-        async sendMessage(input, rpcCtx) {
-          const req = input as {
-            cascadeId: string
-            text: string
-            model?: string
-            deliveryStrategy?: number
-            queueIfBusy?: "auto" | "queue" | "immediate"
-          }
-          try {
-            const queueMode =
-              req.queueIfBusy === "immediate"
-                ? false
-                : req.queueIfBusy === "queue"
-                  ? "queue"
-                  : "auto"
-            const res = await client.sendMessage({
-              cascadeId: req.cascadeId,
-              text: req.text,
-              model: req.model,
-              deliveryStrategy: req.deliveryStrategy,
-              queueIfBusy: queueMode,
-            })
-            const out: {
-              cascadeId: string
-              queued: boolean
-              deliveryStrategy?: number
-              model?: string
-              display: string
-            } = {
-              cascadeId: res.cascadeId,
-              queued: res.queued,
-              display: res.display,
-            }
-            if (typeof res.deliveryStrategy === "number") out.deliveryStrategy = res.deliveryStrategy
-            if (res.model) out.model = res.model
-            return out
-          } catch (err) {
-            const mapped = mapGatewayError(err)
-            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
-          }
-        },
-
         async submitInteraction(input, rpcCtx) {
           const req = input as {
             cascadeId: string
@@ -824,7 +768,6 @@ export default Plugin.define({
           try {
             const trajectoryId =
               req.trajectoryId ||
-              watchers.getTrajectoryId(req.cascadeId) ||
               trajectoryIdByCascade.get(req.cascadeId) ||
               ""
             await client.submitInteraction({
@@ -891,40 +834,13 @@ export default Plugin.define({
           const req = input as { cascadeId: string }
           try {
             const res = await client.deleteSession(req.cascadeId)
-            watchers.removeWatcher(req.cascadeId)
             trajectoryIdByCascade.delete(req.cascadeId)
             sessionMap.unbindCascade(req.cascadeId)
-            void registration?.events
-              .emit("session.deleted", { cascadeId: req.cascadeId, reason: "deleted" })
-              .catch(() => {})
             return res
           } catch (err) {
             const mapped = mapGatewayError(err)
             return rpcCtx.error(mapped.type, mapped.message, mapped.data)
           }
-        },
-
-        async watch(input, rpcCtx) {
-          const req = input as { clientId: string; cascadeId: string; limit?: number }
-          try {
-            return await watchers.watch(req.clientId, req.cascadeId, {
-              limit: req.limit,
-              cwd: defaultDir,
-            })
-          } catch (err) {
-            const mapped = mapGatewayError(err)
-            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
-          }
-        },
-
-        async heartbeat(input) {
-          const req = input as { clientId: string; cascadeId: string }
-          return watchers.heartbeat(req.clientId, req.cascadeId)
-        },
-
-        async unwatch(input) {
-          const req = input as { clientId: string; cascadeId?: string }
-          return watchers.unwatch(req.clientId, req.cascadeId)
         },
 
         async modelsList(input, rpcCtx) {
@@ -1064,18 +980,28 @@ export default Plugin.define({
               snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled"
                 ? snap.title
                 : `agy ${cascadeId.slice(0, 8)}`
+            const attachMode = normalizeAcpMode(snap.currentModeId)
             const created = await ctx.session.create({
               title,
-              model: { providerID: AGY_PROVIDER_ID, id: modelId } as never,
+              model: {
+                providerID: AGY_PROVIDER_ID,
+                id: modelId,
+                ...(attachMode === "accept-edits" || attachMode === "auto" ? { variant: attachMode } : {}),
+              } as never,
               location: { directory: targetDir },
               metadata: { agySessionId: cascadeId },
             })
             const sessionID = String(created.id)
+            if (attachMode === "plan") {
+              await ctx.session.switchAgent({ sessionID: created.id, agent: "plan" as never }).catch(() => {})
+            }
             sessionMap.bind(sessionID, {
               cascadeId,
               trajectoryId: snap.trajectoryId || "",
               workspaceDir: targetDir,
               title,
+              ...(snap.currentModeId ? { mode: snap.currentModeId } : {}),
+              ...(snap.currentModeId && snap.currentModeId !== "plan" ? { nonPlanMode: snap.currentModeId } : {}),
               lastStepCount: snap.totalSteps,
               lastMessageCount: snap.totalMessages,
             })
@@ -1112,6 +1038,75 @@ export default Plugin.define({
         async sessionBindingGet(input) {
           const req = (input || {}) as { sessionID?: string }
           return getSessionBindingState(req.sessionID)
+        },
+
+        async modesList(input, rpcCtx) {
+          const req = (input || {}) as { sessionID?: string; cascadeId?: string }
+          try {
+            const modes = await client.getModes()
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+            const liveMode = targetCascadeId ? client.getCachedSnapshot(targetCascadeId)?.currentModeId : undefined
+            const currentModeId =
+              (sid ? pendingModeBySession.get(sid) : undefined) || liveMode || binding?.mode || "default"
+            const out: {
+              modes: Array<{ id: string; name: string; description: string }>
+              currentModeId: string
+              cascadeId?: string
+            } = {
+              modes: modes.map((m) => ({
+                id: m.id,
+                name: m.name,
+                description: m.description,
+              })),
+              currentModeId,
+            }
+            if (targetCascadeId) out.cascadeId = targetCascadeId
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async modeSet(input, rpcCtx) {
+          const req = input as { sessionID?: string; cascadeId?: string; modeId: string }
+          const modeId = normalizeAcpMode(req.modeId)
+          if (!modeId) {
+            return rpcCtx.error(
+              "invalid_input",
+              `Invalid mode "${req.modeId}" (expected one of: ${VALID_ACP_MODES.join(", ")})`,
+              { code: "invalid_input" },
+            )
+          }
+          try {
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+
+            if (targetCascadeId) {
+              await client.setMode(targetCascadeId, modeId)
+              if (sid) {
+                pendingModeBySession.delete(sid)
+                sessionMap.update(sid, {
+                  mode: modeId,
+                  ...(modeId !== "plan" ? { nonPlanMode: modeId } : {}),
+                })
+                emitSessionBound(sid)
+              }
+              return { modeId, cascadeId: targetCascadeId, applied: true }
+            }
+
+            if (sid) {
+              pendingModeBySession.set(sid, modeId)
+              emitSessionBound(sid)
+            }
+            return { modeId, applied: false }
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
         },
 
         async trafficList(input) {

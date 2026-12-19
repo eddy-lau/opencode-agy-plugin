@@ -9,10 +9,10 @@ Zero third-party gateway daemons, zero undocumented internal RPCs, zero credenti
 - **100% official `agy acp` transport (`src/acp/`):** Pure-ESM zero-dependency JSON-RPC 2.0 over `stdio` client (Node 20+ & Bun, no `Bun.*` APIs) launching an owned `agy acp` subprocess (cleaned up on plugin dispose) plus official `agy models` and `agy conversations clean --yes <id>`. Conversations remain saved natively in `~/.gemini/antigravity-cli`.
 - **Strict UI-only display & input boundary:** All agent reasoning, tool execution, permission rules, hooks, and context compaction stay inside Antigravity (`agy`). The plugin strips OpenCode's system prompts and tool schemas (`event.system.length = 0`, `event.tools = {}`), drops synthetic `<system-reminder>`-only turns, rejects raw/non-session `doGenerate()` and OpenCode child subagent (`parentID`) calls, and never autonomously approves permissions or sends `/compact`.
 - **Native OpenCode session TUI (`agy/*` provider):** Registers an in-process AI SDK v3 UI-bridge provider (`aisdk:opencode-agy-plugin`, `capabilities: { tools: false }`) exposing `agy/default` plus all live canonical models from `agy models` / ACP. Streams thinking (`reasoning-delta`), ACP `tool_call`/`tool_call_update` mapped onto OpenCode's native built-in tool widgets (`read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent`), raw markdown replies, live `usage_update` context occupancy (`used`/`size`/`turnUsage`), and abort → ACP `session/cancel`.
+- **Official ACP mode controls (1-to-1 `Shift+Tab` + `Ctrl+T` + `/agy-mode`):** `Shift+Tab` owns `Build` ↔ `Plan` (keeping `agy/*` pinned and clearing the execution variant in `Plan`), `Ctrl+T` cycles execution permission levels on `agy/*` models in `Build` mode (`default` → `accept-edits` → `auto`, disabled in `Plan` mode), and `/agy-mode` switches any of the 4 official ACP modes directly while keeping OpenCode's agent and variant 1-to-1 in sync.
 - **Strictly interactive approval UI:** Routes ACP `session/request_permission` (and elicitation forms) into OpenCode's native `question` modal, backed by a resilient `session.composer.top` warning banner and `/agy-approve`.
 - **Raw ACP traffic inspector (`/agy-traffic`):** Native `session.panel` pane streaming redacted `agy acp` JSON-RPC wire frames (`acp` layer) and AI SDK stream events (`aisdk` layer), plus a read-only `· agy:<id>` pill in `prompt.footer.status`.
 - **Native Herdr tracking:** Because `agy/*` runs inside OpenCode's native built-in session route, OpenCode's own `herdr:opencode` plugin tracks `idle` → `working` → `done` automatically without competing socket reports.
-- **Optional custom `/agy-board` route:** Full-screen split multi-session dashboard (`AgyApp`) with ref-counted 30s-lease `WatcherManager` and multi-pane location/storage isolation.
 
 ## Prerequisites
 
@@ -38,19 +38,15 @@ Because the repository root exports `.`, `./tui`, and `./rpc` with precompiled `
 
 ## Commands & Shortcuts
 
-### Native OpenCode Mode (Default)
 - `/models` → pick `agy/default` or any `agy/<model>` directly in OpenCode's native session view.
+- `Ctrl+T` (on any `agy/*` model in `Build` mode) → cycle `Build` execution permission levels (`default` → `accept-edits` → `auto` → `default`) without affecting non-`agy` models; disabled while in `Plan` mode.
+- `Shift+Tab` (`Build` ↔ `Plan`) → stays on your active `agy/*` model; entering `Plan` clears the execution variant (`Plan · Antigravity`), and returning to `Build` restores your saved execution mode (`default`, `accept-edits`, or `auto`).
+- `/agy-mode [default|accept-edits|auto|plan]` → open a mode picker or switch official `agy acp` mode directly, keeping OpenCode's `Build`/`Plan` agent and execution variant 1-to-1 in sync.
 - `/agy [new|<id-prefix>]` → opens OpenCode's native `dialog.select` session picker over saved Antigravity CLI conversations and opens/attaches directly inside OpenCode's built-in session view.
 - `/agy-approve` → open a modal to explicitly answer a pending `agy` permission prompt or question.
 - `/agy-traffic [all|session|acp|aisdk|noise|full|clear|close]` → open the native side-pane raw ACP + AI SDK traffic inspector.
 - `/agy:plan`, `/agy:boost`, `/agy:btw`, `/agy:goal`, `/agy:grill-me`, `/agy:compact`, `/agy:proceed`, plus live ACP `availableCommands` → explicitly forward `agy` slash commands from native OpenCode sessions.
 - Native `/compact` → read-only sync of `agy`'s live `contextMeter` token display (compaction itself is managed natively by `agy` or explicitly via `/agy:compact`).
-
-### Optional Custom Board (`/agy-board`)
-- Open: `/agy-board [new|<id>]` or select `Open full /agy-board dashboard` inside `/agy`.
-- Global in `/agy-board`: `Ctrl+N` new · `Ctrl+M` model picker · `Ctrl+X` stop · `Ctrl+P` proceed plan · `Ctrl+L` toggle list · `Ctrl+R` refresh · `Ctrl+Y` copy `agy --resume <id>` · `Esc` unfocus / exit.
-- Nav mode (after `Esc`): `i` compose · `/` search · `j/k` move/scroll · `Enter` open · `f` toggle CWD/All · `d` delete · `c` copy · `q` exit.
-- Composer `//` local escapes: `//new`, `//history [N]`, `//model`, `//proceed`, `//stop`, `//copy`, `//delete`, `//list`, `//refresh`, `//help`, `//back`.
 
 ## Runtime State
 

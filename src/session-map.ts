@@ -8,6 +8,8 @@ export interface SessionBinding {
   trajectoryId: string
   workspaceDir: string
   title?: string
+  mode?: string
+  nonPlanMode?: string
   lastStepCount?: number
   lastMessageCount?: number
   updatedAt: string
@@ -53,6 +55,8 @@ function normalizeData(raw: unknown): SessionMapData {
         updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date(0).toISOString(),
       }
       if (typeof item.title === "string" && item.title) binding.title = item.title
+      if (typeof item.mode === "string" && item.mode) binding.mode = item.mode
+      if (typeof item.nonPlanMode === "string" && item.nonPlanMode) binding.nonPlanMode = item.nonPlanMode
       if (typeof item.lastStepCount === "number" && Number.isFinite(item.lastStepCount)) {
         binding.lastStepCount = item.lastStepCount
       }
@@ -158,6 +162,8 @@ export class SessionMap {
       trajectoryId?: string
       workspaceDir: string
       title?: string
+      mode?: string
+      nonPlanMode?: string
       lastStepCount?: number
       lastMessageCount?: number
     },
@@ -174,6 +180,10 @@ export class SessionMap {
       }
       const title = input.title ?? prev?.title
       if (title) next.title = title
+      const mode = input.mode ?? prev?.mode
+      if (mode) next.mode = mode
+      const nonPlanMode = input.nonPlanMode ?? prev?.nonPlanMode
+      if (nonPlanMode) next.nonPlanMode = nonPlanMode
       const lastStepCount = input.lastStepCount ?? prev?.lastStepCount
       if (typeof lastStepCount === "number") next.lastStepCount = lastStepCount
       const lastMessageCount = input.lastMessageCount ?? prev?.lastMessageCount

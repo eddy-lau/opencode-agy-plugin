@@ -213,6 +213,18 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
     })
   }
 
+  const activeMode = () => {
+    const cur = context.ui.model.current()
+    if (cur?.providerID === "agy") {
+      const sid = props.sessionID
+      const agent = sid ? (context.data.session.get(sid)?.agent || "").toLowerCase() : ""
+      if (agent === "plan" || agent === "agy-plan") return "plan"
+      if (cur.variant === "accept-edits" || cur.variant === "auto") return cur.variant
+      return "default"
+    }
+    return binding()?.mode || "default"
+  }
+
   return (
     <box flexDirection="column" paddingLeft={1} paddingRight={1} marginTop={1}>
       <box onMouseDown={() => context.keymap.dispatch("agy.open")}>
@@ -222,19 +234,21 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
         when={isAgyActive()}
         fallback={
           <box onMouseDown={() => context.keymap.dispatch("agy.open")}>
-            <text fg={context.theme.text.faint}>/agy to attach · /agy-board</text>
+            <text fg={context.theme.text.faint}>/agy to attach</text>
           </box>
         }
       >
         <Show when={binding()?.cascadeId}>
           {(cid) => (
             <box onMouseDown={() => void copyAttachCmd()}>
-              <text fg={context.theme.text.muted}>{`cascade ${cid().slice(0, 8)} (click to copy)`}</text>
+              <text fg={context.theme.text.muted}>{`session ${cid().slice(0, 8)} (click to copy)`}</text>
             </box>
           )}
         </Show>
-        <box onMouseDown={() => context.ui.router.navigate({ type: "plugin", name: "agy-board" })}>
-          <text fg={context.theme.text.faint}>open /agy-board</text>
+        <box onMouseDown={() => context.keymap.dispatch("agy.mode")}>
+          <text fg={activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint}>
+            {`mode: ${activeMode()} (/agy-mode)`}
+          </text>
         </box>
         <box onMouseDown={() => context.keymap.dispatch("agy.traffic")}>
           <text fg={context.theme.text.faint}>open /agy-traffic</text>

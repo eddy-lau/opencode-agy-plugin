@@ -410,12 +410,17 @@ export function createAcpClient(options = {}) {
     };
   }
 
-  async function sendMessage({ cascadeId, text, model, cwd, waitForCompletion = false } = {}) {
+  async function sendMessage({ cascadeId, text, model, mode, cwd, waitForCompletion = false } = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
     const sess = await ensureSessionLoaded(cascadeId, { cwd });
     const wasBusy = Boolean(sess?.isBusy);
+
+    const explicitMode = mode && String(mode).trim() ? String(mode).trim() : null;
+    if (explicitMode && explicitMode !== sess?.currentModeId) {
+      await setMode(cascadeId, explicitMode);
+    }
 
     const explicitModel = model && String(model).trim() && String(model).trim() !== "default" ? String(model).trim() : null;
     if (explicitModel && explicitModel !== sess?.currentModelId) {
@@ -529,7 +534,7 @@ export function createAcpClient(options = {}) {
     return { ok: true };
   }
 
-  async function proceedPlan({ cascadeId, proceedArtifactUri = "", model } = {}) {
+  async function proceedPlan({ cascadeId, proceedArtifactUri = "", model, restoreMode = "default" } = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
@@ -537,7 +542,8 @@ export function createAcpClient(options = {}) {
     const sess = store.sessions.get(cascadeId);
     if (sess?.currentModeId === "plan") {
       try {
-        await setMode(cascadeId, "default");
+        const nextMode = restoreMode && restoreMode !== "plan" ? restoreMode : "default";
+        await setMode(cascadeId, nextMode);
       } catch {
         // non-fatal
       }

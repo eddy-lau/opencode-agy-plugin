@@ -30,6 +30,112 @@ export const AGY_AISDK_PACKAGE_NAME = "opencode-agy-plugin"
 export const AGY_AISDK_PACKAGE = `aisdk:${AGY_AISDK_PACKAGE_NAME}`
 export const AGY_DEFAULT_MODEL_ID = "default"
 
+export const VALID_ACP_MODES = ["default", "accept-edits", "auto", "plan"] as const
+export type AcpModeId = (typeof VALID_ACP_MODES)[number]
+
+export function normalizeAcpMode(raw: string | null | undefined): AcpModeId | undefined {
+  const clean = (raw || "").trim().toLowerCase()
+  if ((VALID_ACP_MODES as readonly string[]).includes(clean)) {
+    return clean as AcpModeId
+  }
+  return undefined
+}
+
+/**
+ * Maps an OpenCode agent ID onto an explicit official `agy acp` mode ID when applicable.
+ * Supports OpenCode's built-in `plan` agent as well as optional user-defined primary agents
+ * (`default`, `accept-edits`, `auto`, `plan`, or `agy-*` prefixed variants).
+ */
+export function mapOpenCodeAgentToAcpMode(agentId: string | undefined): AcpModeId | undefined {
+  const clean = (agentId || "").trim().toLowerCase()
+  if (!clean) return undefined
+  switch (clean) {
+    case "plan":
+    case "agy-plan":
+      return "plan"
+    case "accept-edits":
+    case "agy-accept-edits":
+      return "accept-edits"
+    case "auto":
+    case "agy-auto":
+      return "auto"
+    case "default":
+    case "agy-default":
+      return "default"
+    default:
+      return undefined
+  }
+}
+
+export interface ResolveTurnModeInput {
+  opencodeAgent?: string
+  lastSyncedAgent?: string
+  opencodeVariant?: string
+  lastSyncedVariant?: string
+  explicitPendingMode?: string
+  currentAcpMode?: string | null
+  preferredNonPlanMode?: string
+}
+
+/**
+ * Resolves which official ACP mode (`default` | `accept-edits` | `auto` | `plan`)
+ * should be applied via `session/set_mode` before sending a turn.
+ *
+ * 1-to-1 UI mapping on `agy/*` models:
+ * - `Shift+Tab` (`Build` <-> `Plan`) owns plan mode (`Plan` -> `plan`, `Build` -> execution mode).
+ * - `Ctrl+T` model variants cycle execution modes (`accept-edits`, `auto`, or cleared -> `default`).
+ * - `/agy-mode` sets any of the 4 official modes directly and syncs the OpenCode agent + variant.
+ *
+ * Precedence:
+ * 1. Explicit `/agy-mode` pending since the last turn.
+ * 2. Entering `plan` agent (`Shift+Tab` -> `Plan` or turn 1 in `Plan`) -> always `plan`.
+ * 3. Native OpenCode `Ctrl+T` execution variant change (`accept-edits`, `auto`, or cleared -> `default`).
+ * 4. OpenCode agent transition (custom primary mode agent, or leaving `plan` -> `build` restoring `nonPlanMode`).
+ * 5. Otherwise preserves the session's active ACP mode without fighting explicit commands.
+ */
+export function resolveTurnMode(input: ResolveTurnModeInput): AcpModeId | undefined {
+  const agent = (input.opencodeAgent || "").trim().toLowerCase()
+  const prevAgent = (input.lastSyncedAgent || "").trim().toLowerCase()
+  const variant = normalizeAcpMode(input.opencodeVariant)
+  const prevVariant = normalizeAcpMode(input.lastSyncedVariant)
+  const pending = normalizeAcpMode(input.explicitPendingMode)
+  const current = normalizeAcpMode(input.currentAcpMode)
+  const nonPlanCandidate = normalizeAcpMode(input.preferredNonPlanMode)
+  const nonPlan: AcpModeId = nonPlanCandidate && nonPlanCandidate !== "plan" ? nonPlanCandidate : "default"
+
+  if (pending) {
+    return current === pending ? undefined : pending
+  }
+
+  if (agent === "plan" && agent !== prevAgent) {
+    return current === "plan" ? undefined : "plan"
+  }
+
+  const variantStr = variant || ""
+  const prevVariantStr = prevVariant || ""
+  if (agent !== "plan" && variantStr !== prevVariantStr) {
+    if (variant) {
+      return current === variant ? undefined : variant
+    }
+    if (prevVariant) {
+      return current === "default" ? undefined : "default"
+    }
+  }
+
+  if (agent && agent !== prevAgent) {
+    const exactMode = mapOpenCodeAgentToAcpMode(agent)
+    if (exactMode) {
+      return current === exactMode ? undefined : exactMode
+    }
+    if (prevAgent === "plan") {
+      const restore = variant && variant !== "plan" ? variant : nonPlan
+      return current === restore ? undefined : restore
+    }
+  }
+
+  return undefined
+}
+
 export interface AgyToolDetailLike {
   name?: string
   summary?: string
@@ -68,6 +174,8 @@ export interface AgyProviderSdkOptions {
   handleProceed?: (args: AgyProviderProceedArgs) => Promise<HandleAgyProceedResult>
   onSessionBound?: (info: { sessionID: string; cascadeId: string; trajectoryId: string }) => void
   onTitleDiscovered?: (info: { sessionID: string; cascadeId: string; title: string }) => void
+  onModeChanged?: (info: { sessionID: string; cascadeId: string; mode: string }) => void
+  consumePendingMode?: (sessionID: string) => string | undefined
   onContextMeterObserved?: (info: {
     modelId: string
     maxTokens: number
@@ -522,11 +630,20 @@ function mapPlanStatus(raw: string | undefined): "pending" | "in_progress" | "co
 }
 
 export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProviderSdk {
-  const makeModel = (modelId: string): LanguageModelV3 => new AgyLanguageModel(modelId, options)
+  const sharedSyncState: SharedModeSyncState = {
+    lastAgentBySession: new Map(),
+    lastVariantBySession: new Map(),
+  }
+  const makeModel = (modelId: string): LanguageModelV3 => new AgyLanguageModel(modelId, options, sharedSyncState)
   return {
     languageModel: makeModel,
     chat: makeModel,
   }
+}
+
+interface SharedModeSyncState {
+  lastAgentBySession: Map<string, string>
+  lastVariantBySession: Map<string, string>
 }
 
 /**
@@ -540,10 +657,15 @@ export class AgyLanguageModel implements LanguageModelV3 {
   readonly supportedUrls: Record<string, RegExp[]> = {}
 
   private readonly opts: AgyProviderSdkOptions
+  private readonly modeSync: SharedModeSyncState
 
-  constructor(modelId: string, opts: AgyProviderSdkOptions) {
+  constructor(modelId: string, opts: AgyProviderSdkOptions, modeSync?: SharedModeSyncState) {
     this.modelId = modelId
     this.opts = opts
+    this.modeSync = modeSync ?? {
+      lastAgentBySession: new Map(),
+      lastVariantBySession: new Map(),
+    }
   }
 
   private resolveExplicitModel(): string | undefined {
@@ -688,6 +810,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const headerWorkspace = getHeader(options.headers, "x-agy-workspace")
     const workspaceDir = canonicalizePath(headerWorkspace || this.opts.workspaceDir)
     const iosSync = getHeader(options.headers, "x-agy-sync") === "1"
+    const opencodeAgent = getHeader(options.headers, "x-agy-agent")
+    const opencodeVariant = getHeader(options.headers, "x-agy-mode-variant")
     const turnStartedAt = Date.now()
 
     // Auxiliary requests (`title`, `generate`, etc.) never create a cascade or call upstream agy.
@@ -744,6 +868,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
     const promptText = extractUserPrompt(options.prompt)
     const opts = this.opts
+    const modeSync = this.modeSync
     const initialBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
     const promptTrafficEntry = opts.traffic?.recordAiSdkPrompt({
       modelId,
@@ -1051,9 +1176,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
             }
           }
 
+          let lastNotifiedMode = ""
+
           try {
             const existingBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
             let boundCascadeId = existingBinding?.cascadeId || ""
+            let preCurrentMode: string | null | undefined = existingBinding?.mode
+            lastNotifiedMode = normalizeAcpMode(existingBinding?.mode) || ""
 
             if (boundCascadeId) {
               try {
@@ -1061,10 +1190,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   limit: 50,
                   cwd: workspaceDir,
                 })
+                if (preSnap.currentModeId) preCurrentMode = preSnap.currentModeId
                 if (!iosSync) {
                   captureBaseline(preSnap)
                 } else {
-                  // For iOS sync, skip messages already accounted for in previous turn count.
+                  // For sync turns, skip messages already accounted for in previous turn count.
                   const alreadySeen = Math.max(0, existingBinding?.lastMessageCount ?? 0)
                   const msgs = preSnap.messages || []
                   const skipCount = Math.min(alreadySeen, msgs.length)
@@ -1082,10 +1212,30 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 if (code === "not_found" || status === 404) {
                   if (sessionID) opts.sessionMap.unbind(sessionID)
                   boundCascadeId = ""
+                  preCurrentMode = undefined
                 } else {
                   throw err
                 }
               }
+            }
+
+            const explicitPendingMode = !iosSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
+            const desiredMode = !iosSync
+              ? resolveTurnMode({
+                  opencodeAgent,
+                  lastSyncedAgent: sessionID ? modeSync.lastAgentBySession.get(sessionID) : undefined,
+                  opencodeVariant,
+                  lastSyncedVariant: sessionID ? modeSync.lastVariantBySession.get(sessionID) : undefined,
+                  explicitPendingMode,
+                  currentAcpMode: preCurrentMode,
+                  preferredNonPlanMode: existingBinding?.nonPlanMode,
+                })
+              : undefined
+
+            if (!iosSync && sessionID) {
+              if (opencodeAgent) modeSync.lastAgentBySession.set(sessionID, opencodeAgent.toLowerCase())
+              const normVar = normalizeAcpMode(opencodeVariant)
+              modeSync.lastVariantBySession.set(sessionID, normVar || "")
             }
 
             if (boundCascadeId) {
@@ -1099,8 +1249,17 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   cascadeId: boundCascadeId,
                   text: promptText,
                   ...(explicitModel ? { model: explicitModel } : {}),
+                  ...(desiredMode ? { mode: desiredMode } : {}),
                   queueIfBusy: "auto",
                 })
+                if (desiredMode && sessionID) {
+                  lastNotifiedMode = desiredMode
+                  opts.sessionMap.update(sessionID, {
+                    mode: desiredMode,
+                    ...(desiredMode !== "plan" ? { nonPlanMode: desiredMode } : {}),
+                  })
+                  opts.onModeChanged?.({ sessionID, cascadeId: boundCascadeId, mode: desiredMode })
+                }
               }
             } else {
               if (iosSync || !promptText) {
@@ -1111,8 +1270,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 workspaceDir,
                 prompt: promptText,
                 ...(explicitModel ? { model: explicitModel } : {}),
+                ...(desiredMode ? { mode: desiredMode } : {}),
               })
               activeCascadeId = created.cascadeId
+              const resolvedMode = normalizeAcpMode(created.mode) || desiredMode || "default"
+              lastNotifiedMode = resolvedMode
               if (promptTrafficEntry) {
                 opts.traffic?.backfillCascadeId(promptTrafficEntry.seq, activeCascadeId)
               }
@@ -1121,6 +1283,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   cascadeId: activeCascadeId,
                   trajectoryId: "",
                   workspaceDir,
+                  mode: resolvedMode,
+                  ...(resolvedMode !== "plan" ? { nonPlanMode: resolvedMode } : {}),
                   lastStepCount: 0,
                   lastMessageCount: 0,
                 })
@@ -1129,6 +1293,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   cascadeId: activeCascadeId,
                   trajectoryId: "",
                 })
+                opts.onModeChanged?.({ sessionID, cascadeId: activeCascadeId, mode: resolvedMode })
               }
             }
           } catch (err) {
@@ -1568,6 +1733,18 @@ export class AgyLanguageModel implements LanguageModelV3 {
               lastNotifiedTitle = snap.title
               opts.sessionMap.update(sessionID, { title: snap.title, trajectoryId: lastTrajectoryId })
               opts.onTitleDiscovered?.({ sessionID, cascadeId: activeCascadeId, title: snap.title })
+            }
+
+            if (sessionID && snap.currentModeId && snap.currentModeId !== lastNotifiedMode) {
+              const normMode = normalizeAcpMode(snap.currentModeId)
+              if (normMode) {
+                lastNotifiedMode = normMode
+                opts.sessionMap.update(sessionID, {
+                  mode: normMode,
+                  ...(normMode !== "plan" ? { nonPlanMode: normMode } : {}),
+                })
+                opts.onModeChanged?.({ sessionID, cascadeId: activeCascadeId, mode: normMode })
+              }
             }
 
             for (const msg of snap.messages || []) {

@@ -25,9 +25,11 @@ import {
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
   extractUserPrompt,
+  mapAgyToolDetail,
   mapContextMeterToOpenCodeTokens,
   mapContextMeterUsage,
-  mapAgyToolDetail,
+  mapOpenCodeAgentToAcpMode,
+  resolveTurnMode,
 } from "../src/provider.ts"
 import { SessionMap } from "../src/session-map.ts"
 
@@ -1219,5 +1221,216 @@ describe("AgyLanguageModel provider", () => {
     })
     expect(unbound.summary).toContain("no bound cascade")
     expect(unbound.tokens).toBeUndefined()
+  })
+
+  test("mapOpenCodeAgentToAcpMode recognizes built-in plan and optional custom primary agents", () => {
+    expect(mapOpenCodeAgentToAcpMode("plan")).toBe("plan")
+    expect(mapOpenCodeAgentToAcpMode("agy-plan")).toBe("plan")
+    expect(mapOpenCodeAgentToAcpMode("accept-edits")).toBe("accept-edits")
+    expect(mapOpenCodeAgentToAcpMode("agy-accept-edits")).toBe("accept-edits")
+    expect(mapOpenCodeAgentToAcpMode("auto")).toBe("auto")
+    expect(mapOpenCodeAgentToAcpMode("agy-auto")).toBe("auto")
+    expect(mapOpenCodeAgentToAcpMode("default")).toBe("default")
+    expect(mapOpenCodeAgentToAcpMode("agy-default")).toBe("default")
+    expect(mapOpenCodeAgentToAcpMode("build")).toBeUndefined()
+    expect(mapOpenCodeAgentToAcpMode("")).toBeUndefined()
+  })
+
+  test("resolveTurnMode coordinates /agy-mode, Ctrl+T variants, and Tab agent transitions", () => {
+    // 1. Explicit /agy-mode pending wins
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        explicitPendingMode: "accept-edits",
+        currentAcpMode: "default",
+      }),
+    ).toBe("accept-edits")
+
+    // 2. Turn 1 in Plan agent -> plan
+    expect(resolveTurnMode({ opencodeAgent: "plan" })).toBe("plan")
+
+    // 3. Tab Build -> Plan -> plan
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "plan",
+        lastSyncedAgent: "build",
+        currentAcpMode: "default",
+      }),
+    ).toBe("plan")
+
+    // 4. Tab Plan -> Build restores preferred non-plan mode
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        lastSyncedAgent: "plan",
+        currentAcpMode: "plan",
+        preferredNonPlanMode: "accept-edits",
+      }),
+    ).toBe("accept-edits")
+
+    // 5. Staying in Build does not clobber explicit /agy-mode plan
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        lastSyncedAgent: "build",
+        currentAcpMode: "plan",
+      }),
+    ).toBeUndefined()
+
+    // 6. Staying in Plan does not re-force plan after /agy:proceed exited plan mode
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "plan",
+        lastSyncedAgent: "plan",
+        currentAcpMode: "default",
+      }),
+    ).toBeUndefined()
+
+    // 7. Ctrl+T execution variant transitions (default -> accept-edits -> auto -> cleared default)
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        lastSyncedAgent: "build",
+        opencodeVariant: "accept-edits",
+        lastSyncedVariant: "",
+        currentAcpMode: "default",
+      }),
+    ).toBe("accept-edits")
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        lastSyncedAgent: "build",
+        opencodeVariant: "auto",
+        lastSyncedVariant: "accept-edits",
+        currentAcpMode: "accept-edits",
+      }),
+    ).toBe("auto")
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "build",
+        lastSyncedAgent: "build",
+        opencodeVariant: "",
+        lastSyncedVariant: "auto",
+        currentAcpMode: "auto",
+      }),
+    ).toBe("default")
+
+    // 8. Entering Plan clears variant without reverting to default, and Plan always wins over stale variants
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "plan",
+        lastSyncedAgent: "build",
+        opencodeVariant: "",
+        lastSyncedVariant: "accept-edits",
+        currentAcpMode: "accept-edits",
+        preferredNonPlanMode: "accept-edits",
+      }),
+    ).toBe("plan")
+    expect(
+      resolveTurnMode({
+        opencodeAgent: "plan",
+        lastSyncedAgent: "build",
+        opencodeVariant: "auto",
+        lastSyncedVariant: "accept-edits",
+        currentAcpMode: "accept-edits",
+      }),
+    ).toBe("plan")
+  })
+
+  test("doStream propagates x-agy-agent and x-agy-mode-variant to createSession/sendMessage and persists mode", async () => {
+    const map = new SessionMap({ filePath: tempMapPath("mode-sync") })
+    const hub = makeFakeWatcherHub()
+    const createCalls: any[] = []
+    const sendCalls: any[] = []
+    const modeEvents: Array<{ sessionID: string; mode: string }> = []
+    let currentAcpMode = "default"
+
+    const client = {
+      createSession: async (args: any) => {
+        createCalls.push(args)
+        currentAcpMode = args.mode || "default"
+        return {
+          cascadeId: "cas-mode-1",
+          trajectoryId: "cas-mode-1",
+          workspaceUri: "file:///tmp/repo",
+          model: null,
+          mode: currentAcpMode,
+          isSlash: false,
+          display: args.prompt,
+          clientMessageId: "c1",
+        }
+      },
+      getMessages: async () =>
+        normalizeMessagesPayload({
+          cascadeId: "cas-mode-1",
+          trajectoryId: "cas-mode-1",
+          status: "IDLE",
+          currentModeId: currentAcpMode,
+          messages: [],
+        }),
+      sendMessage: async (args: any) => {
+        sendCalls.push(args)
+        if (args.mode) currentAcpMode = args.mode
+        return {
+          cascadeId: args.cascadeId,
+          queued: false,
+          deliveryStrategy: null,
+          model: null,
+          isSlash: false,
+          display: args.text,
+          items: [],
+          clientMessageId: "m2",
+        }
+      },
+      stopCascade: async () => ({ stoppedConversationIds: [], state: null }),
+    } as unknown as GatewayClient
+
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      createWatcherFn: hub.createWatcherFn,
+      settleMs: 10,
+      emptySettleMs: 15,
+      onModeChanged: ({ sessionID, mode }) => modeEvents.push({ sessionID, mode }),
+    })
+
+    const model = sdk.languageModel(AGY_DEFAULT_MODEL_ID)
+
+    const drainTurn = async (headers: Record<string, string>, prompt: string, reply: string) => {
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+        headers: { "x-agy-session": "ses_mode", "x-agy-kind": "primary", ...headers },
+      })
+      const done = (async () => {
+        const reader = stream.getReader()
+        while (!(await reader.read()).done) {}
+      })()
+      await new Promise((r) => setTimeout(r, 15))
+      hub.push("cas-mode-1", {
+        status: "IDLE",
+        isWorking: false,
+        currentModeId: currentAcpMode,
+        messages: [{ id: `a-${prompt}`, type: "agent", text: reply }],
+      })
+      await done
+    }
+
+    // Turn 1: Ctrl+T variant set to accept-edits -> createSession receives mode="accept-edits"
+    await drainTurn({ "x-agy-agent": "build", "x-agy-mode-variant": "accept-edits" }, "Turn 1", "OK1")
+    expect(createCalls[0].mode).toBe("accept-edits")
+    expect(map.getBySession("ses_mode")?.mode).toBe("accept-edits")
+    expect(map.getBySession("ses_mode")?.nonPlanMode).toBe("accept-edits")
+
+    // Turn 2: Shift+Tab -> Plan (clears variant) -> sendMessage receives mode="plan"
+    await drainTurn({ "x-agy-agent": "plan" }, "Turn 2", "Plan ready")
+    expect(sendCalls[0].mode).toBe("plan")
+    expect(map.getBySession("ses_mode")?.mode).toBe("plan")
+    expect(map.getBySession("ses_mode")?.nonPlanMode).toBe("accept-edits")
+
+    // Turn 3: Shift+Tab -> Build (restores accept-edits variant) -> restores preferred non-plan mode
+    await drainTurn({ "x-agy-agent": "build", "x-agy-mode-variant": "accept-edits" }, "Turn 3", "Executed")
+    expect(sendCalls[1].mode).toBe("accept-edits")
+    expect(modeEvents.map((e) => e.mode)).toEqual(["accept-edits", "plan", "accept-edits"])
   })
 })

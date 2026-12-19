@@ -84,76 +84,6 @@ export interface RpcPendingInteraction {
   riskReason?: string
 }
 
-export interface RpcMessage {
-  id: string
-  type: string
-  role: string
-  stepIndex?: number
-  text: string
-  model?: string
-  modelName?: string
-  timestamp?: string
-  durationMs?: number
-  imageUrls?: string[]
-  slashCommands?: string[]
-  toolCount?: number
-  toolNames?: string[]
-  focusText?: string
-  thinkingSummary?: string
-  thinkingDuration?: number
-  planDoneCount?: number
-  planTotalCount?: number
-  subagentLabel?: string
-  workflowLabel?: string
-}
-
-export interface RpcQueuedMessage {
-  id?: string
-  text: string
-}
-
-export interface RpcContextMeter {
-  usedTokens?: number
-  maxTokens?: number
-  percentage?: number
-  isOverflow?: boolean
-  cacheHitRate?: number
-}
-
-export interface RpcActivePlan {
-  doneCount: number
-  totalCount: number
-  items: Array<{ text: string; status: string }>
-}
-
-export interface RpcSessionSnapshot {
-  cascadeId: string
-  trajectoryId: string
-  title: string
-  resolvedStatus: ResolvedCascadeStatus
-  isBusy: boolean
-  hasError: boolean
-  errorMessage?: string
-  totalSteps: number
-  totalTools: number
-  totalMessages: number
-  hasMore: boolean
-  historyEpoch?: string
-  messages: RpcMessage[]
-  queuedMessages: RpcQueuedMessage[]
-  queueMode?: string
-  deliveryStrategy?: string
-  activeModel?: string
-  activeModelName?: string
-  contextMeter?: RpcContextMeter
-  activePlan?: RpcActivePlan
-  hasRunningSubagents: boolean
-  runningTaskCount: number
-  pendingInteraction?: RpcPendingInteraction
-  canProceed: boolean
-  proceedArtifactUri?: string
-}
-
 export interface RpcModelInfo {
   id: string
   name: string
@@ -187,17 +117,23 @@ export interface RpcAttachNativeResponse {
   stepCount?: number
 }
 
+export interface RpcModeInfo {
+  id: string
+  name: string
+  description: string
+}
+
+export interface RpcModesResponse {
+  modes: RpcModeInfo[]
+  currentModeId: string
+  cascadeId?: string
+}
+
 export interface RpcSessionBindingState {
   sessionID?: string
   cascadeId?: string
   title?: string
-}
-
-export interface RpcWatchResponse {
-  cascadeId: string
-  watching: boolean
-  leaseMs: number
-  snapshot?: RpcSessionSnapshot
+  mode?: string
 }
 
 export interface RpcQuestionResponseInput {
@@ -378,124 +314,6 @@ const PendingInteractionSchema = {
   additionalProperties: false,
 } as const
 
-const MessageSchema = {
-  type: "object",
-  properties: {
-    id: { type: "string" },
-    type: { type: "string" },
-    role: { type: "string" },
-    stepIndex: { type: "number" },
-    text: { type: "string" },
-    model: { type: "string" },
-    modelName: { type: "string" },
-    timestamp: { type: "string" },
-    durationMs: { type: "number" },
-    imageUrls: { type: "array", items: { type: "string" } },
-    slashCommands: { type: "array", items: { type: "string" } },
-    toolCount: { type: "number" },
-    toolNames: { type: "array", items: { type: "string" } },
-    focusText: { type: "string" },
-    thinkingSummary: { type: "string" },
-    thinkingDuration: { type: "number" },
-    planDoneCount: { type: "number" },
-    planTotalCount: { type: "number" },
-    subagentLabel: { type: "string" },
-    workflowLabel: { type: "string" },
-  },
-  required: ["id", "type", "role", "text"],
-  additionalProperties: false,
-} as const
-
-const SessionSnapshotSchema = {
-  type: "object",
-  properties: {
-    cascadeId: { type: "string" },
-    trajectoryId: { type: "string" },
-    title: { type: "string" },
-    resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
-    isBusy: { type: "boolean" },
-    hasError: { type: "boolean" },
-    errorMessage: { type: "string" },
-    totalSteps: { type: "number" },
-    totalTools: { type: "number" },
-    totalMessages: { type: "number" },
-    hasMore: { type: "boolean" },
-    historyEpoch: { type: "string" },
-    messages: { type: "array", items: MessageSchema },
-    queuedMessages: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          text: { type: "string" },
-        },
-        required: ["text"],
-        additionalProperties: false,
-      },
-    },
-    queueMode: { type: "string" },
-    deliveryStrategy: { type: "string" },
-    activeModel: { type: "string" },
-    activeModelName: { type: "string" },
-    contextMeter: {
-      type: "object",
-      properties: {
-        usedTokens: { type: "number" },
-        maxTokens: { type: "number" },
-        percentage: { type: "number" },
-        isOverflow: { type: "boolean" },
-        cacheHitRate: { type: "number" },
-      },
-      additionalProperties: false,
-    },
-    activePlan: {
-      type: "object",
-      properties: {
-        doneCount: { type: "number" },
-        totalCount: { type: "number" },
-        items: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              text: { type: "string" },
-              status: { type: "string" },
-            },
-            required: ["text", "status"],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ["doneCount", "totalCount", "items"],
-      additionalProperties: false,
-    },
-    hasRunningSubagents: { type: "boolean" },
-    runningTaskCount: { type: "number" },
-    pendingInteraction: PendingInteractionSchema,
-    canProceed: { type: "boolean" },
-    proceedArtifactUri: { type: "string" },
-  },
-  required: [
-    "cascadeId",
-    "trajectoryId",
-    "title",
-    "resolvedStatus",
-    "isBusy",
-    "hasError",
-    "totalSteps",
-    "totalTools",
-    "totalMessages",
-    "hasMore",
-    "messages",
-    "queuedMessages",
-    "hasRunningSubagents",
-    "runningTaskCount",
-    "canProceed",
-  ],
-  additionalProperties: false,
-} as const
-
 const SessionSummarySchema = {
   type: "object",
   properties: {
@@ -630,71 +448,6 @@ export const AgyRpc = {
       },
       errors: CommonErrors,
     },
-    sessionMessages: {
-      input: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          limit: { type: "number" },
-          offset: { type: "number" },
-          afterOffset: { type: "number" },
-        },
-        required: ["cascadeId"],
-        additionalProperties: false,
-      },
-      output: SessionSnapshotSchema,
-      errors: CommonErrors,
-    },
-    sessionCreate: {
-      input: {
-        type: "object",
-        properties: {
-          workspaceDir: { type: "string" },
-          prompt: { type: "string" },
-          model: { type: "string" },
-        },
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          workspaceUri: { type: "string" },
-          model: { type: "string" },
-          isSlash: { type: "boolean" },
-        },
-        required: ["cascadeId", "workspaceUri", "isSlash"],
-        additionalProperties: false,
-      },
-      errors: CommonErrors,
-    },
-    sendMessage: {
-      input: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          text: { type: "string" },
-          model: { type: "string" },
-          deliveryStrategy: { type: "number" },
-          queueIfBusy: { type: "string", enum: ["auto", "queue", "immediate"] },
-        },
-        required: ["cascadeId", "text"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          queued: { type: "boolean" },
-          deliveryStrategy: { type: "number" },
-          model: { type: "string" },
-          display: { type: "string" },
-        },
-        required: ["cascadeId", "queued", "display"],
-        additionalProperties: false,
-      },
-      errors: CommonErrors,
-    },
     submitInteraction: {
       input: {
         type: "object",
@@ -797,71 +550,6 @@ export const AgyRpc = {
           deleted: { type: "boolean" },
         },
         required: ["cascadeId", "deleted"],
-        additionalProperties: false,
-      },
-      errors: CommonErrors,
-    },
-    watch: {
-      input: {
-        type: "object",
-        properties: {
-          clientId: { type: "string" },
-          cascadeId: { type: "string" },
-          limit: { type: "number" },
-        },
-        required: ["clientId", "cascadeId"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          watching: { type: "boolean" },
-          leaseMs: { type: "number" },
-          snapshot: SessionSnapshotSchema,
-        },
-        required: ["cascadeId", "watching", "leaseMs"],
-        additionalProperties: false,
-      },
-      errors: CommonErrors,
-    },
-    heartbeat: {
-      input: {
-        type: "object",
-        properties: {
-          clientId: { type: "string" },
-          cascadeId: { type: "string" },
-        },
-        required: ["clientId", "cascadeId"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          leaseMs: { type: "number" },
-        },
-        required: ["ok", "leaseMs"],
-        additionalProperties: false,
-      },
-      errors: CommonErrors,
-    },
-    unwatch: {
-      input: {
-        type: "object",
-        properties: {
-          clientId: { type: "string" },
-          cascadeId: { type: "string" },
-        },
-        required: ["clientId"],
-        additionalProperties: false,
-      },
-      output: {
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-        },
-        required: ["ok"],
         additionalProperties: false,
       },
       errors: CommonErrors,
@@ -973,7 +661,64 @@ export const AgyRpc = {
           sessionID: { type: "string" },
           cascadeId: { type: "string" },
           title: { type: "string" },
+          mode: { type: "string" },
         },
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    modesList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          modes: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["id", "name", "description"],
+              additionalProperties: false,
+            },
+          },
+          currentModeId: { type: "string" },
+          cascadeId: { type: "string" },
+        },
+        required: ["modes", "currentModeId"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    modeSet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          modeId: { type: "string" },
+        },
+        required: ["modeId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          modeId: { type: "string" },
+          cascadeId: { type: "string" },
+          applied: { type: "boolean" },
+        },
+        required: ["modeId", "applied"],
         additionalProperties: false,
       },
       errors: CommonErrors,
@@ -1085,18 +830,6 @@ export const AgyRpc = {
     },
   },
   events: {
-    "session.updated": {
-      schema: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          historyEpoch: { type: "string" },
-          snapshot: SessionSnapshotSchema,
-        },
-        required: ["cascadeId", "snapshot"],
-        additionalProperties: false,
-      },
-    },
     "approval.pending": {
       schema: {
         type: "object",
@@ -1124,17 +857,6 @@ export const AgyRpc = {
         additionalProperties: false,
       },
     },
-    "session.deleted": {
-      schema: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          reason: { type: "string" },
-        },
-        required: ["cascadeId"],
-        additionalProperties: false,
-      },
-    },
     "gateway.status": {
       schema: {
         type: "object",
@@ -1152,19 +874,6 @@ export const AgyRpc = {
         additionalProperties: false,
       },
     },
-    "session.error": {
-      schema: {
-        type: "object",
-        properties: {
-          cascadeId: { type: "string" },
-          historyEpoch: { type: "string" },
-          message: { type: "string" },
-          code: { type: "string" },
-        },
-        required: ["cascadeId", "message"],
-        additionalProperties: false,
-      },
-    },
     "session.bound": {
       schema: {
         type: "object",
@@ -1172,6 +881,7 @@ export const AgyRpc = {
           sessionID: { type: "string" },
           cascadeId: { type: "string" },
           title: { type: "string" },
+          mode: { type: "string" },
         },
         additionalProperties: false,
       },

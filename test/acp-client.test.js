@@ -698,4 +698,39 @@ describe("official agy acp client & push watcher", () => {
 
     await client.close();
   });
+
+  test("sendMessage({ mode }) and proceedPlan({ restoreMode }) call session/set_mode only when needed", async () => {
+    const setModes = [];
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-mode-4444",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/set_mode": async (params) => {
+        setModes.push(params.modeId);
+        return {};
+      },
+      "session/prompt": async () => ({ stopReason: "end_turn" }),
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", mode: "plan" });
+    expect(created.mode).toBe("plan");
+    expect(setModes).toEqual(["plan"]);
+
+    // Sending with same mode ("plan") does not issue a redundant session/set_mode
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "Refine plan", mode: "plan", waitForCompletion: true });
+    expect(setModes).toEqual(["plan"]);
+
+    // proceedPlan restores requested non-plan mode ("accept-edits")
+    await client.proceedPlan({ cascadeId: created.cascadeId, restoreMode: "accept-edits" });
+    expect(setModes).toEqual(["plan", "accept-edits"]);
+
+    // Explicit mode change on follow-up message issues session/set_mode
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "Auto now", mode: "auto", waitForCompletion: true });
+    expect(setModes).toEqual(["plan", "accept-edits", "auto"]);
+
+    await client.close();
+  });
 });

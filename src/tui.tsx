@@ -1,7 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { Show, createSignal } from "solid-js"
+import { Show, createEffect, createSignal } from "solid-js"
 import { formatRpcError, type RpcPendingInteraction, type RpcSessionSummary } from "./rpc.ts"
-import { AgyApp } from "./ui/AgyApp.tsx"
 import { AgyPendingActionSlot } from "./ui/PendingActionSlot.tsx"
 import { AgyHomeFooterSlot, AgyPromptFooterSlot, AgySidebarSlot } from "./ui/StatusSlots.tsx"
 import { TrafficPane, type TrafficPanePreset } from "./ui/TrafficPane.tsx"
@@ -13,7 +12,6 @@ import {
 } from "./ui/rpc-client.ts"
 
 const PICKER_NEW_VALUE = "__agy_new__"
-const PICKER_BOARD_VALUE = "__agy_board__"
 const TRAFFIC_PANEL_NAME = "agy.traffic"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
 const APPROVAL_SKIP_VALUE = "__agy_skip__"
@@ -40,9 +38,10 @@ function statusTag(s: RpcSessionSummary): string {
  * - `/agy [new|<id>]`: opens OpenCode's native `dialog.select` session picker and
  *   attaches/creates sessions directly inside OpenCode's 100% built-in session view
  *   backed by the `agy/*` provider.
- * - `/agy-board [new|<id>]`: preserves the optional custom full-screen multi-session board.
+ * - `/agy-mode [default|accept-edits|auto|plan]`: opens a mode picker or switches
+ *   official `agy acp` mode directly (synced 1-to-1 with `Shift+Tab` and `Ctrl+T`).
  * - `/agy-approve`: opens a modal to explicitly answer a pending `agy` approval or question.
- * - `/agy-traffic [all|session|gateway|aisdk|noise|full|clear|close]`: opens the native
+ * - `/agy-traffic [all|session|acp|aisdk|noise|full|clear|close]`: opens the native
  *   `session.panel` pane streaming raw prompt & response traffic between `agy` and the plugin.
  * - `prompt.footer.status`: read-only `agy:<cascade>` indicator (only shown on `agy/*` models).
  * - `sidebar.content` & `home.footer.status`: live gateway/cascade status & quick navigation.
@@ -107,10 +106,6 @@ export default Plugin.define({
         await openNativeSession()
         return
       }
-      if (arg.toLowerCase() === "board") {
-        context.ui.router.navigate({ type: "plugin", name: "agy-board" })
-        return
-      }
 
       let sessions: RpcSessionSummary[] = []
       try {
@@ -158,12 +153,6 @@ export default Plugin.define({
           category: "Actions",
           description: "Start a new native OpenCode session backed by agy/default",
         },
-        {
-          title: "Open full /agy-board dashboard",
-          value: PICKER_BOARD_VALUE,
-          category: "Actions",
-          description: "Multi-session split board with full transcript & approval overlay",
-        },
       ]
 
       // Current-workspace matches first, then other workspaces
@@ -200,11 +189,179 @@ export default Plugin.define({
         await openNativeSession()
         return
       }
-      if (picked === PICKER_BOARD_VALUE) {
-        context.ui.router.navigate({ type: "plugin", name: "agy-board" })
+      await openNativeSession(picked)
+    }
+
+    const [localAgentMap, setLocalAgentMap] = createSignal<Record<string, string>>({})
+    const savedNonPlanVariantBySession = new Map<string, "accept-edits" | "auto" | undefined>()
+    let suppressVariantTrackUntil = 0
+    let pendingExpectedVariant: {
+      sessionID: string
+      variant: "accept-edits" | "auto" | undefined
+      expiresAt: number
+    } | null = null
+    let agentCycleInFlight = false
+
+    const setLocalAgent = (sid: string, agent: string) => {
+      setLocalAgentMap((prev) => (prev[sid] === agent ? prev : { ...prev, [sid]: agent }))
+    }
+
+    const suppressVariantTrack = (ms = 800) => {
+      suppressVariantTrackUntil = Math.max(suppressVariantTrackUntil, Date.now() + ms)
+    }
+
+    const getCurrentAgent = (sid: string): string =>
+      (context.data.session.get(sid)?.agent || localAgentMap()[sid] || "build").toLowerCase()
+
+    const setVariantSafely = (variant: "accept-edits" | "auto" | undefined) => {
+      if (context.ui.model.current()?.providerID !== "agy") return
+      suppressVariantTrack()
+      try {
+        context.ui.model.variant.set(variant)
+      } catch {
+        // non-fatal if current route/model has no variants
+      }
+    }
+
+    const armExpectedVariant = (
+      sid: string | undefined,
+      variant: "accept-edits" | "auto" | undefined,
+    ) => {
+      if (!sid) return
+      suppressVariantTrack()
+      pendingExpectedVariant = { sessionID: sid, variant, expiresAt: Date.now() + 1000 }
+    }
+
+    const syncServerModelVariant = async (
+      sid: string | undefined,
+      variant: "accept-edits" | "auto" | undefined,
+    ) => {
+      const cur = context.ui.model.current()
+      if (!sid || cur?.providerID !== "agy") return
+      armExpectedVariant(sid, variant)
+      await context.client.session
+        .switchModel({
+          sessionID: sid,
+          model: {
+            providerID: "agy",
+            id: cur.modelID || "default",
+            ...(variant ? { variant } : {}),
+          },
+        })
+        .catch(() => {})
+      setVariantSafely(variant)
+    }
+
+    const syncOpenCodeUiForMode = async (sid: string | undefined, modeId: string) => {
+      if (context.ui.model.current()?.providerID !== "agy") return
+      const curAgent = sid ? getCurrentAgent(sid) : "build"
+      suppressVariantTrack()
+      if (modeId === "plan") {
+        if (sid && curAgent !== "plan") {
+          const curVar = context.ui.model.current()?.variant
+          savedNonPlanVariantBySession.set(
+            sid,
+            curVar === "accept-edits" || curVar === "auto" ? curVar : undefined,
+          )
+        }
+        armExpectedVariant(sid, undefined)
+        await syncServerModelVariant(sid, undefined)
+        if (sid && curAgent !== "plan") {
+          armExpectedVariant(sid, undefined)
+          await context.client.session.switchAgent({ sessionID: sid, agent: "plan" }).catch(() => {})
+          setLocalAgent(sid, "plan")
+        }
+        setVariantSafely(undefined)
         return
       }
-      await openNativeSession(picked)
+      const nextVariant = modeId === "accept-edits" || modeId === "auto" ? modeId : undefined
+      if (sid) savedNonPlanVariantBySession.set(sid, nextVariant)
+      armExpectedVariant(sid, nextVariant)
+      if (sid && curAgent === "plan") {
+        await context.client.session.switchAgent({ sessionID: sid, agent: "build" }).catch(() => {})
+        setLocalAgent(sid, "build")
+      }
+      await syncServerModelVariant(sid, nextVariant)
+    }
+
+    const handleModeCommand = async (rawArg?: string) => {
+      const arg = (rawArg ?? "").trim().toLowerCase()
+      const sid = currentSessionID()
+
+      let modesRes
+      try {
+        modesRes = await rpc.modesList(sid ? { sessionID: sid } : {})
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity mode",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return
+      }
+
+      const curModel = context.ui.model.current()
+      const curAgent = sid ? getCurrentAgent(sid) : ""
+      const currentMode =
+        curModel?.providerID === "agy"
+          ? curAgent === "plan"
+            ? "plan"
+            : curModel.variant === "accept-edits" || curModel.variant === "auto"
+              ? curModel.variant
+              : "default"
+          : modesRes.currentModeId || "default"
+
+      let chosenModeId = ""
+      if (arg) {
+        const match = modesRes.modes.find(
+          (m) => m.id.toLowerCase() === arg || m.name.toLowerCase() === arg,
+        )
+        if (!match) {
+          context.ui.toast.show({
+            title: "Antigravity mode",
+            message: `Unknown mode "${arg}". Expected: ${modesRes.modes.map((m) => m.id).join(", ")}`,
+            variant: "warning",
+            duration: 3000,
+          })
+          return
+        }
+        chosenModeId = match.id
+      } else {
+        const picked = await context.ui.dialog.select<string>({
+          title: "Antigravity CLI Mode (agy acp)",
+          placeholder: "Select mode (Shift+Tab: Build/Plan · Ctrl+T: default/accept-edits/auto)…",
+          current: currentMode,
+          options: modesRes.modes.map((m) => ({
+            title: m.id === currentMode ? `${m.name} (${m.id}) · current` : `${m.name} (${m.id})`,
+            value: m.id,
+            description: m.description,
+          })),
+        })
+        if (!picked) return
+        chosenModeId = picked
+      }
+
+      try {
+        const res = await rpc.modeSet({
+          ...(sid ? { sessionID: sid } : {}),
+          modeId: chosenModeId,
+        })
+        await syncOpenCodeUiForMode(sid, res.modeId)
+        context.ui.toast.show({
+          title: "Antigravity mode",
+          message: res.applied
+            ? `Mode set to ${res.modeId}`
+            : `Mode queued: ${res.modeId} (applies on first turn)`,
+          variant: "success",
+          duration: 2400,
+        })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity mode",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+      }
     }
 
     const [trafficPreset, setTrafficPreset] = createSignal<TrafficPanePreset>({ version: 0 })
@@ -563,8 +720,103 @@ export default Plugin.define({
       }
     }
 
-    // Work around @opencode/client dropping `form.created` when `!event.location` or hitting #59759 sync races.
+    // 1-to-1 mode invariant on `agy/*` sessions:
+    // - `Shift+Tab` owns Build <-> Plan (keeps `agy/*` model pinned via `session.switchAgent`;
+    //   entering Plan stashes the Build execution variant and clears the composer variant so Plan
+    //   renders cleanly as `Plan · Antigravity (default)`; returning to Build restores the variant).
+    // - `Ctrl+T` cycles execution permission levels (`default` / `accept-edits` / `auto`) in Build
+    //   only, and is disabled while in Plan so contradictory `(Plan, accept-edits)` / `(Plan, auto)`
+    //   states cannot occur.
+    const cycleAgentKeepingAgyModel = async () => {
+      if (agentCycleInFlight) return
+      const sid = currentSessionID()
+      if (!sid || context.ui.model.current()?.providerID !== "agy") return
+      const loc = context.location ?? context.data.location.default()
+      const agents = (context.data.location.agent.list(loc) ?? []).filter(
+        (a) => (a.mode === "primary" || a.mode === "all") && !a.hidden,
+      )
+      if (agents.length < 2) return
+      const currentAgent = getCurrentAgent(sid)
+      const idx = agents.findIndex((a) => a.id.toLowerCase() === currentAgent)
+      const next = agents[(idx >= 0 ? idx + 1 : 1) % agents.length]!
+      const nextLower = next.id.toLowerCase()
+      agentCycleInFlight = true
+      suppressVariantTrack()
+      try {
+        if (nextLower === "plan" || nextLower === "agy-plan") {
+          const curVar = context.ui.model.current()?.variant
+          if (currentAgent !== "plan" && currentAgent !== "agy-plan") {
+            savedNonPlanVariantBySession.set(
+              sid,
+              curVar === "accept-edits" || curVar === "auto" ? curVar : undefined,
+            )
+          }
+          await syncServerModelVariant(sid, undefined)
+          suppressVariantTrack()
+          await context.client.session.switchAgent({ sessionID: sid, agent: next.id })
+          setLocalAgent(sid, next.id)
+          setVariantSafely(undefined)
+          void rpc.modeSet({ sessionID: sid, modeId: "plan" }).catch(() => {})
+        } else {
+          const targetVariant: "accept-edits" | "auto" | undefined =
+            nextLower === "accept-edits" || nextLower === "agy-accept-edits"
+              ? "accept-edits"
+              : nextLower === "auto" || nextLower === "agy-auto"
+                ? "auto"
+                : nextLower === "default" || nextLower === "agy-default"
+                  ? undefined
+                  : savedNonPlanVariantBySession.get(sid)
+          armExpectedVariant(sid, targetVariant)
+          await context.client.session.switchAgent({ sessionID: sid, agent: next.id })
+          setLocalAgent(sid, next.id)
+          await syncServerModelVariant(sid, targetVariant)
+          void rpc.modeSet({ sessionID: sid, modeId: targetVariant ?? "default" }).catch(() => {})
+        }
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+      } finally {
+        agentCycleInFlight = false
+      }
+    }
+
+    // Track the user's Build execution variant and keep Plan free of execution variants.
+    createEffect(() => {
+      const sid = currentSessionID()
+      const cur = context.ui.model.current()
+      if (!sid || cur?.providerID !== "agy") return
+      const variant = cur.variant === "accept-edits" || cur.variant === "auto" ? cur.variant : undefined
+      const agent = getCurrentAgent(sid)
+      if (agent !== "plan") {
+        if (Date.now() > suppressVariantTrackUntil) {
+          savedNonPlanVariantBySession.set(sid, variant)
+        }
+        return
+      }
+      if (variant && Date.now() > suppressVariantTrackUntil && !agentCycleInFlight) {
+        setVariantSafely(undefined)
+      }
+    })
+
+    // Work around @opencode/client dropping `form.created` when `!event.location` or hitting #59759 sync races,
+    // and re-apply our intended `agy/*` variant after OpenCode's TUI processes `session.agent.selected` /
+    // `session.model.selected` SSE events (which otherwise clear the local variant draft).
     const unsubFormHydration = context.data.listen(({ details: event }) => {
+      if (event.type === "session.agent.selected" || event.type === "session.model.selected") {
+        if (
+          pendingExpectedVariant &&
+          Date.now() <= pendingExpectedVariant.expiresAt &&
+          event.data?.sessionID === pendingExpectedVariant.sessionID
+        ) {
+          const target = pendingExpectedVariant.variant
+          suppressVariantTrack(400)
+          queueMicrotask(() => setVariantSafely(target))
+        }
+        return
+      }
       if (event.type !== "form.created") return
       const form = event.data?.form
       const sid = form?.sessionID
@@ -589,11 +841,6 @@ export default Plugin.define({
         notification: { when: "blurred" },
         sound: { name: "permission", when: "blurred" },
       })
-    })
-
-    const unregisterRoute = context.ui.router.register({
-      name: "agy-board",
-      render: (input) => <AgyApp initialData={input.data} />,
     })
 
     const unregisterTrafficPanel = context.ui.slot({
@@ -630,6 +877,51 @@ export default Plugin.define({
       render: () => <AgyHomeFooterSlot />,
     })
 
+    context.keymap.layer(() => {
+      const candidate = context.keymap.shortcuts("agent.cycle")[0]
+      const bindKey = candidate && /^[a-z0-9+_-]+$/i.test(candidate) ? candidate.toLowerCase() : "shift+tab"
+      return {
+        mode: "base",
+        priority: 50,
+        enabled: () => Boolean(currentSessionID() && context.ui.model.current()?.providerID === "agy"),
+        commands: [
+          {
+            id: "agy.agent_cycle",
+            title: "Antigravity: cycle primary agent (keep agy model)",
+            group: "Antigravity",
+            bind: bindKey,
+            run: () => void cycleAgentKeepingAgyModel(),
+          },
+        ],
+      }
+    })
+
+    // Disable Ctrl+T (`variant.cycle`) while in Plan mode on `agy/*` models so execution modes
+    // cannot be toggled while planning. Non-`agy` models and Build mode are unaffected.
+    context.keymap.layer(() => {
+      const candidate = context.keymap.shortcuts("variant.cycle")[0]
+      const bindKey = candidate && /^[a-z0-9+_-]+$/i.test(candidate) ? candidate.toLowerCase() : "ctrl+t"
+      return {
+        mode: "base",
+        priority: 50,
+        enabled: () => {
+          const sid = currentSessionID()
+          return Boolean(
+            sid &&
+              context.ui.model.current()?.providerID === "agy" &&
+              getCurrentAgent(sid) === "plan",
+          )
+        },
+        commands: [
+          {
+            id: "agy.plan_disable_variant_cycle",
+            bind: bindKey,
+            run: () => {},
+          },
+        ],
+      }
+    })
+
     context.keymap.layer(() => ({
       mode: "global",
       priority: 10,
@@ -653,6 +945,15 @@ export default Plugin.define({
           run: () => void openNativeSession(),
         },
         {
+          id: "agy.mode",
+          title: "Antigravity: set agy mode (default / accept-edits / auto / plan)",
+          group: "Antigravity",
+          description: "Switch official agy acp mode for the current session (also via Ctrl+T on agy/* models)",
+          palette: true,
+          slash: { name: "agy-mode", arguments: true },
+          run: (input) => void handleModeCommand(input),
+        },
+        {
           id: "agy.approve",
           title: "Antigravity: answer pending approval",
           group: "Antigravity",
@@ -671,22 +972,6 @@ export default Plugin.define({
           slash: { name: "agy-traffic", arguments: true },
           run: (input) => void handleTrafficCommand(input),
         },
-        {
-          id: "agy.board",
-          title: "Antigravity: open custom /agy-board dashboard",
-          group: "Antigravity",
-          description: "Open the full-screen multi-session Antigravity CLI dashboard",
-          palette: true,
-          slash: { name: "agy-board", arguments: true },
-          run: (input) => {
-            const arg = (input ?? "").trim()
-            context.ui.router.navigate({
-              type: "plugin",
-              name: "agy-board",
-              data: arg ? { arg } : undefined,
-            })
-          },
-        },
       ],
     }))
 
@@ -695,7 +980,6 @@ export default Plugin.define({
       hydrationTimers.clear()
       unsubFormHydration()
       unsubApprovalPending()
-      unregisterRoute()
       unregisterTrafficPanel()
       unregisterComposerTop()
       unregisterPromptFooter()

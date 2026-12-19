@@ -371,6 +371,7 @@ export interface GatewayClient {
     cascadeId: string;
     text: string;
     model?: string;
+    mode?: string;
     cwd?: string;
     deliveryStrategy?: number;
     queueIfBusy?: boolean | "auto" | "queue" | "immediate";
@@ -410,6 +411,7 @@ export interface GatewayClient {
     cascadeId: string;
     proceedArtifactUri?: string;
     model?: string;
+    restoreMode?: string;
     comment?: string;
   }): Promise<{ cascadeId: string; proceedArtifactUri: string; clientMessageId: string }>;
   stopCascade(cascadeId: string): Promise<{

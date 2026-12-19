@@ -6,16 +6,15 @@ import {
   type RpcAttachNativeResponse,
   type RpcGatewayStatus,
   type RpcModelsResponse,
+  type RpcModesResponse,
   type RpcPendingInteraction,
   type RpcPendingInteractionState,
   type RpcQuestionResponseInput,
   type RpcSessionBindingState,
-  type RpcSessionSnapshot,
   type RpcSessionSummary,
   type RpcSlashCommand,
   type RpcTrafficEntry,
   type RpcTrafficListResponse,
-  type RpcWatchResponse,
 } from "../rpc.ts"
 
 type TuiContext = ReturnType<typeof usePlugin>
@@ -36,24 +35,6 @@ export interface TypedAgyRpcClient {
     query?: string
     scope?: "cwd" | "all"
   }): Promise<{ workspaceDir: string; sessions: RpcSessionSummary[] }>
-  sessionMessages(input: {
-    cascadeId: string
-    limit?: number
-    offset?: number
-    afterOffset?: number
-  }): Promise<RpcSessionSnapshot>
-  sessionCreate(input?: {
-    workspaceDir?: string
-    prompt?: string
-    model?: string
-  }): Promise<{ cascadeId: string; workspaceUri: string; model?: string; isSlash: boolean }>
-  sendMessage(input: {
-    cascadeId: string
-    text: string
-    model?: string
-    deliveryStrategy?: number
-    queueIfBusy?: "auto" | "queue" | "immediate"
-  }): Promise<{ cascadeId: string; queued: boolean; deliveryStrategy?: number; model?: string; display: string }>
   submitInteraction(input: {
     cascadeId: string
     trajectoryId?: string
@@ -82,10 +63,13 @@ export interface TypedAgyRpcClient {
     resolvedStatus: "RUNNING" | "ACTION" | "ERROR" | "IDLE"
   }>
   sessionDelete(input: { cascadeId: string }): Promise<{ cascadeId: string; deleted: boolean }>
-  watch(input: { clientId: string; cascadeId: string; limit?: number }): Promise<RpcWatchResponse>
-  heartbeat(input: { clientId: string; cascadeId: string }): Promise<{ ok: boolean; leaseMs: number }>
-  unwatch(input: { clientId: string; cascadeId?: string }): Promise<{ ok: boolean }>
   modelsList(input?: { force?: boolean }): Promise<RpcModelsResponse>
+  modesList(input?: { sessionID?: string; cascadeId?: string }): Promise<RpcModesResponse>
+  modeSet(input: {
+    sessionID?: string
+    cascadeId?: string
+    modeId: string
+  }): Promise<{ modeId: string; cascadeId?: string; applied: boolean }>
   slashCommandsList(input?: { force?: boolean }): Promise<{ commands: RpcSlashCommand[] }>
   sessionAttachNative(input?: {
     cascadeId?: string
@@ -105,12 +89,6 @@ export interface TypedAgyRpcClient {
   trafficUnsubscribe(input: { clientId: string }): Promise<{ ok: boolean }>
   trafficClear(input?: { sessionID?: string; cascadeId?: string }): Promise<{ cleared: number }>
   pendingInteractionGet(input: { sessionID: string }): Promise<RpcPendingInteractionState>
-  on(
-    name: "session.updated",
-    handler: (
-      event: RpcEventEnvelope<{ cascadeId: string; historyEpoch?: string; snapshot: RpcSessionSnapshot }>
-    ) => void
-  ): () => void
   on(
     name: "approval.pending",
     handler: (
@@ -134,17 +112,7 @@ export interface TypedAgyRpcClient {
       }>
     ) => void
   ): () => void
-  on(
-    name: "session.deleted",
-    handler: (event: RpcEventEnvelope<{ cascadeId: string; reason?: string }>) => void
-  ): () => void
   on(name: "gateway.status", handler: (event: RpcEventEnvelope<RpcGatewayStatus>) => void): () => void
-  on(
-    name: "session.error",
-    handler: (
-      event: RpcEventEnvelope<{ cascadeId: string; historyEpoch?: string; message: string; code?: string }>
-    ) => void
-  ): () => void
   on(
     name: "session.bound",
     handler: (event: RpcEventEnvelope<RpcSessionBindingState>) => void
@@ -172,22 +140,6 @@ export function createTypedAgyRpc(
     status: () => raw.status({}, opts()) as Promise<RpcGatewayStatus>,
     sessionsList: (input = {}) =>
       raw.sessionsList(input, opts()) as Promise<{ workspaceDir: string; sessions: RpcSessionSummary[] }>,
-    sessionMessages: (input) => raw.sessionMessages(input, opts()) as Promise<RpcSessionSnapshot>,
-    sessionCreate: (input = {}) =>
-      raw.sessionCreate(input, opts()) as Promise<{
-        cascadeId: string
-        workspaceUri: string
-        model?: string
-        isSlash: boolean
-      }>,
-    sendMessage: (input) =>
-      raw.sendMessage(input, opts()) as Promise<{
-        cascadeId: string
-        queued: boolean
-        deliveryStrategy?: number
-        model?: string
-        display: string
-      }>,
     submitInteraction: (input) => raw.submitInteraction(input, opts()) as Promise<{ ok: boolean }>,
     proceed: (input) =>
       raw.proceed(input, opts()) as Promise<{ cascadeId: string; proceedArtifactUri: string }>,
@@ -200,10 +152,10 @@ export function createTypedAgyRpc(
       }>,
     sessionDelete: (input) =>
       raw.sessionDelete(input, opts()) as Promise<{ cascadeId: string; deleted: boolean }>,
-    watch: (input) => raw.watch(input, opts()) as Promise<RpcWatchResponse>,
-    heartbeat: (input) => raw.heartbeat(input, opts()) as Promise<{ ok: boolean; leaseMs: number }>,
-    unwatch: (input) => raw.unwatch(input, opts()) as Promise<{ ok: boolean }>,
     modelsList: (input = {}) => raw.modelsList(input, opts()) as Promise<RpcModelsResponse>,
+    modesList: (input = {}) => raw.modesList(input, opts()) as Promise<RpcModesResponse>,
+    modeSet: (input) =>
+      raw.modeSet(input, opts()) as Promise<{ modeId: string; cascadeId?: string; applied: boolean }>,
     slashCommandsList: (input = {}) =>
       raw.slashCommandsList(input, opts()) as Promise<{ commands: RpcSlashCommand[] }>,
     sessionAttachNative: (input = {}) =>
@@ -236,12 +188,6 @@ export function canonicalizeDir(dir: string | undefined): string {
   }
 }
 
-export function shortDirName(dir: string | undefined): string {
-  if (!dir) return "workspace"
-  const clean = dir.replace(/\/+$/, "")
-  return path.basename(clean) || clean
-}
-
 export function formatShortAge(ts: string | undefined): string {
   if (!ts) return ""
   const ms = Date.parse(ts)
@@ -257,11 +203,4 @@ export function truncate(text: string | undefined, max: number): string {
   const s = String(text || "").replace(/\s+/g, " ").trim()
   if (max < 2) return s
   return s.length > max ? `${s.slice(0, max - 1)}…` : s
-}
-
-export function formatTokens(n: number | undefined): string {
-  if (typeof n !== "number" || !Number.isFinite(n)) return ""
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`
-  return String(n)
 }
