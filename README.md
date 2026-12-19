@@ -1,6 +1,6 @@
-# mgy
+# mgy-toolkit
 
-Monorepo for **Multigravity (`mgy`)** terminal tooling and OpenCode TUI integration.
+Terminal + OpenCode TUI clients for **Multigravity (`mgy`)** / Antigravity CLI sessions.
 
 ## Packages
 

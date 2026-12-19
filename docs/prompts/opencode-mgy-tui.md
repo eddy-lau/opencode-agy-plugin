@@ -4,7 +4,7 @@ You are implementing the deferred parts of the `mgy` monorepo end to end on this
 
 ## Current repository state
 
-- Public repo: `eddy-lau/mgy`
+- Public repo: `eddy-lau/mgy-toolkit`
 - Local path: `/Volumes/Orico/Projects/Personal/mgy`
 - Existing package: `packages/mgy-cli/bin/mgy-cli` (working standalone Node ESM line client; `~/.local/bin/mgy-cli` is a symlink to it).
 - Existing placeholder: `packages/opencode-mgy-tui/README.md` (planned; no code yet).
@@ -153,7 +153,7 @@ Preserve all current functionality:
 - Scratch OpenCode/Herdr pane smoke: list → new → send `Reply with exactly: OK` → streaming transcript → approval card if encountered → `/stop` → resume existing session. Clean up throwaway sessions with `DeleteCascadeTrajectory`; close only panes you created; do not kill main Herdr server; verify pane IDs (env `HERDR_PANE_ID` may be stale).
 - `mgy status` still connected; `mgy-cli` Herdr reporting still works; no secrets/tokens in logs or repo.
 - Update `README.md`, `packages/*/README.md`, `docs/agents/handoff.md`, `docs/agents/decisions.md`.
-- Commit logical changes and push `main` to `origin` (`git@github.com:eddy-lau/mgy.git`); verify clean status.
+- Commit logical changes and push `main` to `origin` (`git@github.com:eddy-lau/mgy-toolkit.git`); verify clean status.
 
 ## Constraints
 
