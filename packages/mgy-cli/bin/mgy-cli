@@ -2,283 +2,71 @@
 /*
  * mgy-cli — line-oriented, Herdr-friendly terminal client for Antigravity CLI sessions.
  *
- * Talks to the local mgy gateway (Multigravity) so sessions are shared with the
- * official agy shared server, Multigravity mobile/web clients, and other terminals.
+ * Talks to the local mgy gateway (Multigravity) via @mgy-toolkit/gateway-client so sessions
+ * are shared with the official agy shared server, Multigravity iOS/web clients, and OpenCode.
  * No full-screen alternate buffer; output is plain scrollback text.
  */
 
-"use strict";
-
-const net = require("node:net");
-const readline = require("node:readline");
-const crypto = require("node:crypto");
-const fs = require("node:fs");
-const path = require("node:path");
-const { fileURLToPath, pathToFileURL } = require("node:url");
-
-const AGENT = "mgy-cli";
-const HERDR_SOURCE = "mgy-cli";
-const DEFAULT_GATEWAY = process.env.MGY_URL || process.env.MULTIGRAVITY_URL || "http://127.0.0.1:58900";
-
-// ---------- args ----------
-
-function usage() {
-  console.log(`mgy-cli — Herdr-friendly line client for agy sessions via Multigravity
-
-Usage:
-  mgy-cli [options] [session-id]
-  mgy-cli --list
-  mgy-cli --continue
-  mgy-cli --new
-
-Options:
-  -a, --attach ID       Attach to a session (full or unique id prefix)
-  -c, --continue        Continue most recent session (cwd match first, else global)
-  -n, --new             Start a new session (default when no session is given)
-  -l, --list            List recent sessions and exit
-  -m, --model MODEL     Model id/name for new sessions and outgoing messages
-      --dir PATH        Workspace directory for new sessions (default: cwd)
-      --history N       Messages to show when attaching (default: 8)
-      --auto-approve    Auto-confirm permission/command approval cards
-      --gateway URL     mgy gateway URL (default: ${DEFAULT_GATEWAY})
-      --no-color        Disable ANSI styling
-  -h, --help            Show this help
-
-Interactive commands:
-  /help  /new [prompt]  /list  /attach <id|#|title>  /history [N]
-  /status  /stop  /model [query]  /quit
-  Lines ending with \\ continue on the next line.
-  While a turn runs, typed text is queued (WHEN_IDLE); approval cards accept
-  option number, y / n, text for write-in, or s to skip.
-`);
-}
-
-function parseArgs(argv) {
-  const opts = {
-    attach: null,
-    cont: false,
-    fresh: false,
-    list: false,
-    model: null,
-    dir: process.cwd(),
-    history: 8,
-    autoApprove: false,
-    gateway: DEFAULT_GATEWAY,
-    noColor: false,
-    help: false,
-    positional: [],
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    const next = () => {
-      if (i + 1 >= argv.length) fail(`missing value for ${a}`);
-      return argv[++i];
-    };
-    switch (a) {
-      case "-h":
-      case "--help":
-        opts.help = true;
-        break;
-      case "-a":
-      case "--attach":
-        opts.attach = next();
-        break;
-      case "-c":
-      case "--continue":
-        opts.cont = true;
-        break;
-      case "-n":
-      case "--new":
-        opts.fresh = true;
-        break;
-      case "-l":
-      case "--list":
-        opts.list = true;
-        break;
-      case "-m":
-      case "--model":
-        opts.model = next();
-        break;
-      case "--dir":
-        opts.dir = next();
-        break;
-      case "--history":
-        opts.history = Math.max(1, Math.min(100, parseInt(next(), 10) || 8));
-        break;
-      case "--auto-approve":
-        opts.autoApprove = true;
-        break;
-      case "--gateway":
-        opts.gateway = next();
-        break;
-      case "--no-color":
-        opts.noColor = true;
-        break;
-      default:
-        if (a.startsWith("-")) fail(`unknown option: ${a}`);
-        opts.positional.push(a);
-    }
-  }
-  if (opts.positional.length > 0) {
-    if (opts.positional.length > 1) fail(`unexpected positional arguments: ${opts.positional.slice(1).join(" ")}`);
-    opts.attach = opts.positional[0];
-  }
-  return opts;
-}
-
-function fail(msg) {
-  console.error(`mgy-cli: ${msg}`);
-  process.exit(2);
-}
+import readline from "node:readline";
+import {
+  AUTO_APPROVE_TYPES,
+  canonicalizePath,
+  createCascadeWatcher,
+  createGatewayClient,
+  cwdMatchRank,
+  isActionableInteraction,
+  resolveCanonicalModel,
+  truncateText,
+} from "@mgy-toolkit/gateway-client";
+import { formatUsage, parseArgs } from "../src/args.js";
+import {
+  createStyler,
+  formatMessageBlock,
+  formatSessionRow,
+  formatStatusBadge,
+  messageTextForCli,
+  resolveSessionArg,
+} from "../src/format.js";
+import { createHerdrReporter } from "../src/herdr.js";
 
 process.stdout.on("error", (err) => {
   if (err && err.code === "EPIPE") process.exit(0);
   throw err;
 });
 
-const opts = parseArgs(process.argv.slice(2));
+function fail(msg) {
+  console.error(`mgy-cli: ${msg}`);
+  process.exit(2);
+}
+
+let opts;
+try {
+  opts = parseArgs(process.argv.slice(2));
+} catch (err) {
+  fail(err.message);
+}
+
 if (opts.help) {
-  usage();
+  console.log(formatUsage(opts.gateway));
   process.exit(0);
 }
 
-const GATEWAY = opts.gateway.replace(/\/+$/, "");
-const GATEWAY_ORIGIN = new URL(GATEWAY).origin;
-const COLOR = !opts.noColor && process.stdout.isTTY;
+const COLOR = !opts.noColor && Boolean(process.stdout.isTTY);
+const S = createStyler(COLOR);
+const client = createGatewayClient({
+  gatewayUrl: opts.gateway,
+  interactionSource: "mgy-cli",
+  userAgent: "mgy-cli",
+});
 
-function c(code, text) {
-  return COLOR ? `\x1b[${code}m${text}\x1b[0m` : text;
-}
-const dim = (s) => c("2", s);
-const bold = (s) => c("1", s);
-const green = (s) => c("32", s);
-const yellow = (s) => c("33", s);
-const red = (s) => c("31", s);
-const cyan = (s) => c("36", s);
+let workspaceDir = canonicalizePath(opts.dir);
 
-// ---------- HTTP helpers ----------
-
-async function httpJSON(url, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  if (options.body !== undefined && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-  let resp;
-  try {
-    resp = await fetch(url, { ...options, headers });
-  } catch (err) {
-    throw new Error(`gateway unreachable (${url}): ${err.message}`);
-  }
-  const text = await resp.text();
-  let data = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = null;
-    }
-  }
-  if (!resp.ok) {
-    const msg =
-      (data && (data.error?.message || data.error || data.message)) ||
-      (text ? text.slice(0, 300) : `HTTP ${resp.status}`);
-    const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
-    err.status = resp.status;
-    err.data = data;
-    throw err;
-  }
-  return data;
-}
-
-function gateway(pathname, options = {}) {
-  return httpJSON(GATEWAY + pathname, options);
-}
-
-function rpc(method, body = {}, headers = {}) {
-  return gateway(`/api/exa.language_server_pb.LanguageServerService/${method}`, {
-    method: "POST",
-    headers: { "Connect-Protocol-Version": "1", ...headers },
-    body: JSON.stringify(body),
-  });
-}
-
-// ---------- Herdr integration ----------
-
-const HERDR_SEQ_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || "", ".config"), "mgy-cli", "herdr-seq");
-const herdrSeqState = { value: (() => {
-  let persisted = 0;
-  try { persisted = parseInt(fs.readFileSync(HERDR_SEQ_FILE, "utf8").trim(), 10) || 0; } catch {}
-  const initial = Math.max(Date.now() * 1000, persisted + 1);
-  try {
-    fs.mkdirSync(path.dirname(HERDR_SEQ_FILE), { recursive: true });
-    fs.writeFileSync(HERDR_SEQ_FILE, String(initial));
-  } catch {}
-  return initial;
-})() };
-let lastHerdrState = null;
-let lastHerdrSession = null;
-
-function herdrEnabled() {
-  return process.env.HERDR_ENV === "1" && !!process.env.HERDR_SOCKET_PATH && !!process.env.HERDR_PANE_ID;
-}
-
-function herdrRequest(method, params) {
-  if (!herdrEnabled()) return;
-  const seq = ++herdrSeqState.value;
-  try { fs.writeFileSync(HERDR_SEQ_FILE, String(seq)); } catch {}
-  const req = {
-    id: `herdr:antigravity_cli:${Date.now()}:${Math.floor(Math.random() * 1e6)}`,
-    method,
-    params: {
-      pane_id: process.env.HERDR_PANE_ID,
-      source: HERDR_SOURCE,
-      agent: AGENT,
-      seq,
-      ...params,
-    },
-  };
-  try {
-    const client = net.createConnection(process.env.HERDR_SOCKET_PATH, () => {
-      client.write(JSON.stringify(req) + "\n");
-    });
-    const finish = () => client.destroy();
-    client.setTimeout(500, finish);
-    client.on("data", finish);
-    client.on("error", finish);
-    client.on("end", finish);
-  } catch {
-    // Herdr reporting is best-effort.
-  }
-}
-
-function reportSession(startSource = "startup") {
-  if (!currentId) return;
-  lastHerdrSession = currentId;
-  herdrRequest("pane.report_agent_session", {
-    agent_session_id: currentId,
-    agent_session_path: null,
-    session_start_source: startSource,
-    resume_argv: ["mgy-cli", "--attach", currentId],
-  });
-}
-
-function reportState(state, message = null) {
-  if (!state) return;
-  if (state === lastHerdrState && !message) return;
-  lastHerdrState = state;
-  herdrRequest("pane.report_agent", {
-    state,
-    message: message || null,
-    agent_session_id: currentId || null,
-    agent_session_path: null,
-    resume_argv: currentId ? ["mgy-cli", "--attach", currentId] : null,
-  });
-}
-
-let herdrReleased = false;
-function releaseHerdr() {
-  if (herdrReleased || !herdrEnabled()) return;
-  herdrReleased = true;
-  herdrRequest("pane.release_agent", {});
-}
+const herdr = createHerdrReporter({
+  gatewayUrl: client.baseUrl,
+  gatewayExplicit: opts.gatewayExplicit,
+  workspaceDir,
+  dirExplicit: opts.dirExplicit,
+});
 
 function setTerminalTitle(title) {
   if (!process.stdout.isTTY) return;
@@ -289,12 +77,14 @@ function setTerminalTitle(title) {
 // ---------- output / readline ----------
 
 let rl = null;
-let currentPrompt = "agy> ";
+const currentPrompt = "agy> ";
 let streamingOpen = false;
 let awaitingInteraction = null;
+let awaitingWriteIn = null;
 let questionState = null;
 let interactionSubmitting = false;
 let inputChain = Promise.resolve();
+let shuttingDown = false;
 const handledInteractions = new Set();
 
 function out(s) {
@@ -324,17 +114,8 @@ function printAsync(s) {
   }
 }
 
-function promptNow() {
-  if (!rl) return;
-  if (awaitingInteraction) {
-    rl.setPrompt(interactionPrompt());
-  } else {
-    rl.setPrompt(currentPrompt);
-  }
-  rl.prompt();
-}
-
 function interactionPrompt() {
+  if (awaitingWriteIn) return "write-in> ";
   if (questionState) {
     const n = questionState.questions.length;
     return `Q${questionState.idx + 1}/${n}> `;
@@ -342,235 +123,90 @@ function interactionPrompt() {
   return "approval> ";
 }
 
+function promptNow() {
+  if (!rl || shuttingDown) return;
+  if (awaitingWriteIn || awaitingInteraction) {
+    rl.setPrompt(interactionPrompt());
+  } else {
+    rl.setPrompt(currentPrompt);
+  }
+  rl.prompt();
+}
+
 // ---------- state ----------
 
 let currentId = null;
+let currentTrajectoryId = "";
 let sessionTitle = "New session";
 let sessionStatus = "IDLE";
-let sessionModel = null;
+let sessionModelId = null;
+let sessionModelName = null;
 let sessionSteps = 0;
-let selectedModel = opts.model || null;
+let selectedModelId = null;
+let selectedModelName = null;
 let busy = false;
-let wsConn = null;
-let wsToken = 0;
-let wsRetryTimer = null;
-let wsReconnectAttempts = 0;
-let wsEverOpened = false;
-let wsFailedNotice = false;
+let canProceed = false;
+let proceedArtifactUri = null;
+let lastProceedNoticeKey = null;
+let watcher = null;
+let streamFailedNotice = false;
+let historyFloorId = null;
 const rendered = new Map(); // message id -> { type, text }
 let lastSessionList = [];
-let slashCommands = null;
-let slashCommandsAt = 0;
-let workspaceDir = path.resolve(opts.dir);
 
-function isoAge(ts) {
-  if (!ts) return "";
-  const ms = Date.parse(ts);
-  if (!Number.isFinite(ms)) return "";
-  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (sec < 60) return `${sec}s ago`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
-  return `${Math.floor(sec / 86400)}d ago`;
-}
-
-function cleanText(raw) {
-  let s = String(raw || "").replace(/\r\n/g, "\n");
-  // Collapse noisy markdown file links to their label.
-  s = s.replace(/!?\[([^\]]*)\]\((?:file:\/\/|https?:\/\/)[^)]+\)/g, "$1");
-  s = s.replace(/\n{3,}/g, "\n\n");
-  return s;
-}
-
-function truncate(s, n) {
-  const str = String(s || "").replace(/\s+/g, " ").trim();
-  return str.length > n ? str.slice(0, n - 1) + "…" : str;
-}
-
-function basenameUri(uri) {
-  if (!uri) return "";
-  try {
-    const p = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
-    return path.basename(p) || p;
-  } catch {
-    return uri;
+function displayModelLabel() {
+  if (selectedModelId) {
+    return selectedModelName && selectedModelName !== selectedModelId
+      ? `${selectedModelName} (${selectedModelId}, override)`
+      : `${selectedModelId} (override)`;
   }
-}
-
-// ---------- session listing ----------
-
-function summariesToSessions(data) {
-  const map = data?.trajectorySummaries || {};
-  const list = [];
-  for (const [id, s] of Object.entries(map)) {
-    const meta = s.trajectoryMetadata || {};
-    if (meta.parentConversationId || (meta.nestingDepth || 0) > 0) continue;
-    const workspaceUris = Array.isArray(meta.workspaceUris) ? meta.workspaceUris : [];
-    const workspaces = Array.isArray(meta.workspaces) ? meta.workspaces : [];
-    const paths = [];
-    for (const u of workspaceUris) {
-      try {
-        if (typeof u === "string" && u.startsWith("file://")) paths.push(fileURLToPath(u));
-      } catch {}
-    }
-    for (const w of workspaces) {
-      for (const key of ["gitRootAbsoluteUri", "workspaceFolderAbsoluteUri"]) {
-        try {
-          const u = w && w[key];
-          if (typeof u === "string" && u.startsWith("file://")) paths.push(fileURLToPath(u));
-        } catch {}
-      }
-    }
-    const raw = s.resolvedStatus || s.status || "";
-    const status = raw === "RUNNING" || String(raw).includes("RUNNING") ? "RUNNING" : "IDLE";
-    list.push({
-      id,
-      title: s.annotations?.title || s.summary || "(untitled)",
-      status,
-      stepCount: s.stepCount || 0,
-      lastModifiedTime: s.lastModifiedTime || s.lastUserInputTime || s.createdTime || "",
-      paths: [...new Set(paths)],
-      workspaceUris,
-    });
+  if (sessionModelName && sessionModelId && sessionModelName !== sessionModelId) {
+    return `${sessionModelName} (${sessionModelId})`;
   }
-  list.sort((a, b) => String(b.lastModifiedTime).localeCompare(String(a.lastModifiedTime)));
-  return list;
+  return sessionModelName || sessionModelId || "default";
 }
 
-async function listSessions() {
-  const data = await rpc("GetAllCascadeTrajectories", {}, { "X-Exclude-Archived": "1" });
-  return summariesToSessions(data);
-}
-
-function cwdMatches(session) {
-  const real = (() => {
+function stopWatcher() {
+  if (watcher) {
     try {
-      return fs.realpathSync(workspaceDir);
-    } catch {
-      return workspaceDir;
-    }
-  })();
-  return session.paths.some((p) => {
-    const r = (() => {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return p;
-      }
-    })();
-    return r === real || r.startsWith(real + path.sep);
-  });
+      watcher.stop();
+    } catch {}
+    watcher = null;
+  }
+  streamFailedNotice = false;
 }
 
-function printSessionTable(sessions) {
-  if (!sessions.length) {
-    printLine("No sessions found.");
-    return;
+async function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopWatcher();
+  if (rl) {
+    try {
+      rl.close();
+    } catch {}
   }
-  const rows = sessions.slice(0, 25);
-  rows.forEach((s, idx) => {
-    const st = s.status === "RUNNING" ? yellow("RUNNING") : dim("IDLE");
-    const ws = s.paths.length ? basenameUri(pathToFileURL(s.paths[0]).href) : "Chat";
-    printLine(
-      `${String(idx + 1).padStart(2)}  ${s.id.slice(0, 8)}  ${st.padEnd(COLOR ? 14 : 7)}  ` +
-        `${String(s.stepCount).padStart(4)} steps  ${truncate(s.title, 52)}  ${dim(`[${ws}] ${isoAge(s.lastModifiedTime)}`)}`
-    );
-  });
-  if (sessions.length > rows.length) {
-    printLine(dim(`… ${sessions.length - rows.length} older sessions omitted`));
-  }
-}
-
-function resolveSessionArg(arg, sessions) {
-  const a = String(arg || "").trim();
-  if (!a) return null;
-  const idx = parseInt(a.replace(/^#/, ""), 10);
-  if (/^#?\d+$/.test(a) && idx >= 1 && idx <= lastSessionList.length) {
-    return lastSessionList[idx - 1];
-  }
-  let matches = sessions.filter((s) => s.id === a);
-  if (!matches.length) matches = sessions.filter((s) => s.id.startsWith(a));
-  if (!matches.length) {
-    const lower = a.toLowerCase();
-    matches = sessions.filter((s) => s.title.toLowerCase().includes(lower));
-  }
-  if (matches.length === 1) return matches[0];
-  if (matches.length > 1) {
-    throw new Error(`ambiguous session "${a}" (${matches.length} matches; use longer id prefix)`);
-  }
-  return null;
+  await herdr.release();
+  process.exit(code);
 }
 
 // ---------- message rendering ----------
 
-function messageText(m) {
-  const type = m.type || "agent";
-  if (type === "agent") return cleanText(m.text || m.content || "");
-  if (type === "user") return cleanText(m.text || m.content || "");
-  if (type === "error") return cleanText(m.text || m.content || "");
-  if (type === "tools") {
-    let t = m.text || m.content || "";
-    if (!t) {
-      const count = m.toolCount || (m.toolNames || []).length;
-      t = count ? `ran ${count} tool${count === 1 ? "" : "s"}` : "tools";
-    }
-    if (m.focusText) t += ` — ${m.focusText}`;
-    return truncate(t, 220);
-  }
-  return cleanText(m.text || m.content || "");
-}
-
-function formatMessageBlock(m, asHistory = false) {
-  const type = m.type || "agent";
-  const text = messageText(m);
-  if (type === "user") {
-    return `${cyan("[you]")} ${text}`;
-  }
-  if (type === "agent") {
-    return `${bold("[agy]")} ${text}`;
-  }
-  if (type === "tools") {
-    return `  ${dim("·")} ${dim(text)}`;
-  }
-  if (type === "error") {
-    return `${red("[error]")} ${text}`;
-  }
-  if (type === "step_plan") {
-    const plan = m.stepPlan;
-    if (!plan || !plan.items) return "";
-    const done = plan.items.filter((it) => it.status === "done").length;
-    return `  ${dim(`plan ${done}/${plan.items.length}`)}`;
-  }
-  if (type === "subagent") {
-    const sa = m.subagent || {};
-    return `  ${dim(`subagent ${sa.role || sa.typeName || ""} ${sa.status || ""}`.trim())}`;
-  }
-  if (type === "workflow") {
-    const wf = m.workflow || {};
-    return `  ${dim(`workflow ${wf.description || wf.status || ""}`.trim())}`;
-  }
-  if (type === "ask_question") {
-    return text ? `  ${dim("question answered")}` : "";
-  }
-  return text ? `  ${dim(text)}` : "";
-}
-
 function renderHistoryMessage(m) {
-  const block = formatMessageBlock(m, true);
+  const block = formatMessageBlock(m, S);
   if (block) printLine(block);
 }
 
 function renderStreamMessage(m) {
   const id = m.id || `${m.type}-${m.stepIndex}`;
   const type = m.type || "agent";
-  const text = messageText(m);
+  const text = messageTextForCli(m);
   const prev = rendered.get(id);
 
   if (type === "agent") {
     if (!prev) {
       if (text) {
         if (streamingOpen) closeStreaming();
-        out(`${bold("[agy]")} ${text}`);
+        out(`${S.bold("[agy]")} ${text}`);
         streamingOpen = true;
         rendered.set(id, { type, text });
       }
@@ -581,7 +217,7 @@ function renderStreamMessage(m) {
         streamingOpen = true;
       } else {
         closeStreaming();
-        out(`\n${bold("[agy]")} ${text}`);
+        out(`\n${S.bold("[agy]")} ${text}`);
         streamingOpen = true;
       }
       rendered.set(id, { type, text });
@@ -591,7 +227,7 @@ function renderStreamMessage(m) {
 
   if (prev && prev.text === text) return;
   if (!prev) {
-    const block = formatMessageBlock(m);
+    const block = formatMessageBlock(m, S);
     if (block) {
       closeStreaming();
       printAsync(block);
@@ -599,7 +235,7 @@ function renderStreamMessage(m) {
     rendered.set(id, { type, text });
   } else {
     if (type === "tools" && text) {
-      const block = formatMessageBlock(m);
+      const block = formatMessageBlock(m, S);
       if (block) printAsync(block);
     }
     rendered.set(id, { type, text });
@@ -612,15 +248,27 @@ function optionLabel(opt, idx) {
   return `[${idx + 1}] ${opt.text || opt.id}`;
 }
 
+function printQuestion(q, idx) {
+  if (idx > 0) {
+    printAsync("");
+    printAsync(S.bold(`Q${idx + 1}: ${q.question || ""}`));
+  }
+  const options = Array.isArray(q.options) ? q.options : [];
+  options.forEach((opt, i) => printAsync(`  ${optionLabel(opt, i)}${opt.isDeny ? S.dim(" (deny)") : ""}`));
+  if (q.hasWriteIn) printAsync(`  ${S.dim("or type a custom answer")}`);
+  if (q.isMultiSelect) printAsync(S.dim("multi-select: comma-separated numbers, e.g. 1,3"));
+}
+
 function showInteractionCard(pi) {
   closeStreaming();
   printAsync("");
-  printAsync(`${yellow("── APPROVAL")} ${bold(pi.type || "interaction")} ${dim(`step ${pi.stepIndex}`)} ──`);
-  if (pi.title) printAsync(bold(pi.title));
+  const subLabel = pi.substepIndex ? `.${pi.substepIndex}` : "";
+  printAsync(`${S.yellow("── APPROVAL")} ${S.bold(pi.type || "interaction")} ${S.dim(`step ${pi.stepIndex}${subLabel}`)} ──`);
+  if (pi.title) printAsync(S.bold(pi.title));
   if (pi.description) printAsync(pi.description);
   if (pi.target) printAsync(`target: ${pi.target}`);
-  if (pi.toolArguments) printAsync(dim(`args: ${truncate(pi.toolArguments, 400)}`));
-  if (pi.suggestedDirectoryScope) printAsync(dim(`scope: ${pi.suggestedDirectoryScope}`));
+  if (pi.toolArguments) printAsync(S.dim(`args: ${truncateText(pi.toolArguments, 400)}`));
+  if (pi.suggestedDirectoryScope) printAsync(S.dim(`scope: ${pi.suggestedDirectoryScope}`));
 
   if (pi.questions && pi.questions.length > 0) {
     if (pi.questions.length === 1) {
@@ -629,30 +277,19 @@ function showInteractionCard(pi) {
       printAsync(`(${pi.questions.length} questions — answer one at a time)`);
       printQuestion(pi.questions[0], 0);
     }
-    printAsync(dim("reply: option number(s), text for write-in, s=skip"));
+    printAsync(S.dim("reply: option number(s), text for write-in, s=skip"));
   } else {
     const options = Array.isArray(pi.options) ? pi.options : [];
     options.forEach((opt, i) => printAsync(`  ${optionLabel(opt, i)}`));
     if (pi.hasWriteIn) {
       printAsync(`  ${optionLabel({ id: "__write_in__", text: pi.writeInLabel || "write-in" }, options.length)}`);
     }
-    if (!options.length && pi.type === "run_command") {
+    if (!options.length) {
       printAsync("  reply: y/enter = allow · n = deny · s = skip");
     } else {
-      printAsync(dim("reply: number, y=allow, n=deny, text=write-in, s=skip"));
+      printAsync(S.dim("reply: number, y=allow, n=deny, text=write-in, s=skip"));
     }
   }
-}
-
-function printQuestion(q, idx) {
-  if (idx > 0) {
-    printAsync("");
-    printAsync(bold(`Q${idx + 1}: ${q.question || ""}`));
-  }
-  const options = Array.isArray(q.options) ? q.options : [];
-  options.forEach((opt, i) => printAsync(`  ${optionLabel(opt, i)}${opt.isDeny ? dim(" (deny)") : ""}`));
-  if (q.hasWriteIn) printAsync(`  ${dim("or type a custom answer")}`);
-  if (q.isMultiSelect) printAsync(dim("multi-select: comma-separated numbers, e.g. 1,3"));
 }
 
 function pickDefaultOption(pi) {
@@ -668,31 +305,46 @@ function pickDefaultOption(pi) {
 async function submitInteraction(payload) {
   if (!currentId || interactionSubmitting) return;
   interactionSubmitting = true;
+  const activePi = awaitingInteraction;
   try {
-    await gateway("/gateway/cascade/interaction", {
-      method: "POST",
-      headers: { "X-Mgy-Interaction-Source": "mgy-cli" },
-      body: JSON.stringify({
-        cascadeId: currentId,
-        trajectoryId: awaitingInteraction?.trajectoryId || "",
-        stepIndex: awaitingInteraction?.stepIndex ?? 0,
-        substepIndex: awaitingInteraction?.substepIndex || 0,
-        ...payload,
-      }),
+    await client.submitInteraction({
+      cascadeId: currentId,
+      trajectoryId: activePi?.trajectoryId || currentTrajectoryId || "",
+      interaction: activePi,
+      source: "mgy-cli",
+      ...payload,
     });
-    if (awaitingInteraction?.__key) handledInteractions.add(awaitingInteraction.__key);
+    if (activePi?.key) handledInteractions.add(activePi.key);
     awaitingInteraction = null;
     questionState = null;
-    reportState("working");
-    printAsync(green("✓ approval submitted"));
+    awaitingWriteIn = null;
+    void herdr.reportState("working", { cascadeId: currentId });
+    printAsync(S.green("✓ approval submitted"));
     promptNow();
   } catch (err) {
-    printAsync(red(`approval failed: ${err.message}`));
-    if (awaitingInteraction) printAsync(dim("try again or reply s to skip"));
+    printAsync(S.red(`approval failed: ${err.message}`));
+    if (awaitingInteraction) printAsync(S.dim("try again or reply s to skip"));
     promptNow();
   } finally {
     interactionSubmitting = false;
   }
+}
+
+function handleWriteInLine(line) {
+  const target = awaitingWriteIn;
+  if (!target) return;
+  awaitingWriteIn = null;
+  const pi = target.pi;
+  const text = line.trim();
+  void submitInteraction({
+    type: pi.type,
+    optionId: "__write_in__",
+    allow: false,
+    scope: 0,
+    target: pi.target || "",
+    writeInResponse: text,
+    skipped: false,
+  });
 }
 
 function handleInteractionLine(line) {
@@ -711,14 +363,19 @@ function handleInteractionLine(line) {
       questionState.responses.push({ selectedOptionIds: [], writeInResponse: "", skipped: true });
     } else if (raw === "" && q.defaultOptionId) {
       questionState.responses.push({ selectedOptionIds: [q.defaultOptionId], writeInResponse: "", skipped: false });
-    } else if (/^w:/i.test(raw) || (!/^\d/.test(raw) && q.hasWriteIn && !options.some((o) => (o.text || "").toLowerCase() === raw.toLowerCase()))) {
+    } else if (
+      /^w:/i.test(raw) ||
+      (!/^\d/.test(raw) &&
+        q.hasWriteIn &&
+        !options.some((o) => (o.text || "").toLowerCase() === raw.toLowerCase()))
+    ) {
       const text = raw.replace(/^w:\s*/i, "");
       questionState.responses.push({ selectedOptionIds: [], writeInResponse: text, skipped: false });
     } else if (q.isMultiSelect) {
       const nums = raw.split(/[,\s]+/).filter(Boolean).map((x) => parseInt(x, 10));
       const ids = nums.map((n) => options[n - 1]?.id).filter(Boolean);
       if (!ids.length) {
-        printAsync(red("enter option numbers like 1,3 (or s to skip)"));
+        printAsync(S.red("enter option numbers like 1,3 (or s to skip)"));
         promptNow();
         return;
       }
@@ -726,7 +383,7 @@ function handleInteractionLine(line) {
     } else if (/^\d+$/.test(raw)) {
       const opt = options[parseInt(raw, 10) - 1];
       if (!opt) {
-        printAsync(red(`invalid option ${raw} (1-${options.length})`));
+        printAsync(S.red(`invalid option ${raw} (1-${options.length})`));
         promptNow();
         return;
       }
@@ -738,7 +395,7 @@ function handleInteractionLine(line) {
       } else if (q.hasWriteIn) {
         questionState.responses.push({ selectedOptionIds: [], writeInResponse: raw, skipped: false });
       } else {
-        printAsync(red("enter an option number (or s to skip)"));
+        printAsync(S.red("enter an option number (or s to skip)"));
         promptNow();
         return;
       }
@@ -747,10 +404,17 @@ function handleInteractionLine(line) {
     questionState.idx += 1;
     if (questionState.idx >= questionState.questions.length) {
       const responses = questionState.responses;
-      submitInteraction({ type: pi.type, questionResponses: responses, skipped: false, allow: true, optionId: "", writeInResponse: "" });
+      void submitInteraction({
+        type: pi.type,
+        questionResponses: responses,
+        skipped: false,
+        allow: true,
+        optionId: "",
+        writeInResponse: "",
+      });
     } else {
       printAsync("");
-      printAsync(bold(`Q${questionState.idx + 1}: ${questionState.questions[questionState.idx].question || ""}`));
+      printAsync(S.bold(`Q${questionState.idx + 1}: ${questionState.questions[questionState.idx].question || ""}`));
       printQuestion(questionState.questions[questionState.idx], questionState.idx);
       promptNow();
     }
@@ -761,7 +425,15 @@ function handleInteractionLine(line) {
   const isPermission = pi.type === "permission" || pi.type === "file_permission";
 
   if (/^(s|skip)$/i.test(raw)) {
-    submitInteraction({ type: pi.type, optionId: "", allow: false, skipped: true, scope: 0, target: pi.target || "", writeInResponse: "" });
+    void submitInteraction({
+      type: pi.type,
+      optionId: "",
+      allow: false,
+      skipped: true,
+      scope: 0,
+      target: pi.target || "",
+      writeInResponse: "",
+    });
     return;
   }
 
@@ -769,7 +441,7 @@ function handleInteractionLine(line) {
 
   if (raw === "" || /^(y|yes|allow)$/i.test(raw)) {
     if (defaultOpt) {
-      submitInteraction({
+      void submitInteraction({
         type: pi.type,
         optionId: defaultOpt.id,
         allow: !defaultOpt.isDeny,
@@ -779,7 +451,7 @@ function handleInteractionLine(line) {
         skipped: false,
       });
     } else {
-      submitInteraction({
+      void submitInteraction({
         type: pi.type,
         optionId: "1",
         allow: true,
@@ -794,7 +466,7 @@ function handleInteractionLine(line) {
 
   if (/^(n|no|deny)$/i.test(raw)) {
     const denyOpt = options.find((o) => o.isDeny) || options.find((o) => o.id === "5" || o.id === "deny");
-    submitInteraction({
+    void submitInteraction({
       type: pi.type,
       optionId: denyOpt?.id || "5",
       allow: false,
@@ -808,9 +480,15 @@ function handleInteractionLine(line) {
 
   let opt = null;
   if (/^\d+$/.test(raw)) {
-    opt = options[parseInt(raw, 10) - 1];
+    const idx = parseInt(raw, 10) - 1;
+    if (pi.hasWriteIn && idx === options.length) {
+      awaitingWriteIn = { pi, isPermission };
+      promptNow();
+      return;
+    }
+    opt = options[idx];
     if (!opt) {
-      printAsync(red(`invalid option ${raw} (1-${options.length})`));
+      printAsync(S.red(`invalid option ${raw} (1-${options.length})`));
       promptNow();
       return;
     }
@@ -820,11 +498,12 @@ function handleInteractionLine(line) {
 
   if (opt) {
     if (opt.id === "__write_in__") {
-      replacePromptForWriteIn(pi, isPermission);
+      awaitingWriteIn = { pi, isPermission };
+      promptNow();
       return;
     }
     const deny = Boolean(opt.isDeny) || /deny|reject/i.test(opt.text || "");
-    submitInteraction({
+    void submitInteraction({
       type: pi.type,
       optionId: opt.id,
       allow: !deny,
@@ -837,7 +516,7 @@ function handleInteractionLine(line) {
   }
 
   if (pi.hasWriteIn) {
-    submitInteraction({
+    void submitInteraction({
       type: pi.type,
       optionId: "__write_in__",
       allow: false,
@@ -849,66 +528,32 @@ function handleInteractionLine(line) {
     return;
   }
 
-  printAsync(red("unrecognized reply — enter option number, y, n, or s"));
+  printAsync(S.red("unrecognized reply — enter option number, y, n, or s"));
   promptNow();
 }
 
-function replacePromptForWriteIn(pi, isPermission) {
-  // Treat a selected write-in option as a request for custom text.
-  awaitingWriteIn = { pi, isPermission };
-  rl.setPrompt("write-in> ");
-  rl.prompt();
-}
-
-let awaitingWriteIn = null;
-
-function handleWriteInLine(line) {
-  const target = awaitingWriteIn;
-  if (!target) return;
-  awaitingWriteIn = null;
-  const pi = target.pi;
-  const text = line.trim();
-  submitInteraction({
-    type: pi.type,
-    optionId: "__write_in__",
-    allow: false,
-    scope: 0,
-    target: pi.target || "",
-    writeInResponse: text,
-    skipped: false,
-  });
-}
-
-function handlePendingInteraction(pi, isRunning) {
-  if (!pi || pi.dismissed) {
+function handlePendingInteraction(pi) {
+  if (!isActionableInteraction(pi)) {
     awaitingInteraction = null;
     questionState = null;
     awaitingWriteIn = null;
     handledInteractions.clear();
     return;
   }
-  const key = `${pi.type}:${pi.stepIndex}:${pi.trajectoryId || ""}:${pi.title || ""}`;
-  if (handledInteractions.has(key)) return;
-  if (awaitingInteraction && awaitingInteraction.__key === key) return;
-  const hasOptions =
-    (pi.options && pi.options.length > 0) ||
-    pi.hasWriteIn ||
-    (pi.questions && pi.questions.length > 0);
-  if (!hasOptions) return;
+  if (handledInteractions.has(pi.key)) return;
+  if (awaitingInteraction && awaitingInteraction.key === pi.key) return;
 
-  const wrapped = { ...pi, __key: key };
-  awaitingInteraction = wrapped;
+  awaitingInteraction = pi;
   questionState = null;
   awaitingWriteIn = null;
-  reportState("blocked");
+  void herdr.reportState("blocked", { cascadeId: currentId });
 
-  const autoTypes = new Set(["permission", "file_permission", "run_command", "approval", "browser_download", "mcp"]);
-  if (opts.autoApprove && autoTypes.has(pi.type) && !interactionSubmitting) {
+  if (opts.autoApprove && AUTO_APPROVE_TYPES.has(pi.type) && !interactionSubmitting) {
     const defaultOpt = pickDefaultOption(pi);
     const optionId = defaultOpt?.id || "1";
     const deny = Boolean(defaultOpt?.isDeny);
-    printAsync(dim(`[auto-approve] ${pi.type}${pi.title ? ": " + pi.title : ""}`));
-    submitInteraction({
+    printAsync(S.dim(`[auto-approve] ${pi.type}${pi.title ? ": " + pi.title : ""}`));
+    void submitInteraction({
       type: pi.type,
       optionId,
       allow: !deny,
@@ -924,299 +569,118 @@ function handlePendingInteraction(pi, isRunning) {
   promptNow();
 }
 
-// ---------- WS (minimal RFC6455 client; Node's global WebSocket can't set Origin) ----------
+// ---------- snapshot handling ----------
 
-function wsSendFrame(sock, opcode, payload) {
-  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-  const mask = crypto.randomBytes(4);
-  let header;
-  if (data.length < 126) {
-    header = Buffer.from([0x80 | opcode, 0x80 | data.length]);
-  } else if (data.length < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x80 | opcode;
-    header[1] = 0x80 | 126;
-    header.writeUInt16BE(data.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x80 | opcode;
-    header[1] = 0x80 | 127;
-    header.writeUInt32BE(Math.floor(data.length / 4294967296), 2);
-    header.writeUInt32BE(data.length >>> 0, 6);
-  }
-  const masked = Buffer.alloc(data.length);
-  for (let i = 0; i < data.length; i++) masked[i] = data[i] ^ mask[i % 4];
-  sock.write(Buffer.concat([header, mask, masked]));
-}
+function handleSnapshot(snap) {
+  if (!snap || (snap.cascadeId && currentId && snap.cascadeId !== currentId)) return;
 
-function openRawWs(urlStr, handlers) {
-  const u = new URL(urlStr);
-  const key = crypto.randomBytes(16).toString("base64");
-  const sock = net.connect({ host: u.hostname, port: Number(u.port || 80) });
-  let headerDone = false;
-  let buf = Buffer.alloc(0);
-  let fragOpcode = null;
-  let fragParts = [];
-  let closed = false;
-
-  const finishClose = () => {
-    if (closed) return;
-    closed = true;
-    try {
-      sock.destroy();
-    } catch {}
-    handlers.onClose?.();
-  };
-
-  sock.on("connect", () => {
-    sock.write(
-      `GET ${u.pathname}${u.search} HTTP/1.1\r\n` +
-        `Host: ${u.host}\r\n` +
-        "Upgrade: websocket\r\n" +
-        "Connection: Upgrade\r\n" +
-        `Sec-WebSocket-Key: ${key}\r\n` +
-        "Sec-WebSocket-Version: 13\r\n" +
-        `Origin: ${GATEWAY_ORIGIN}\r\n` +
-        "User-Agent: mgy-cli\r\n\r\n"
-    );
-  });
-
-  sock.on("data", (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
-    if (!headerDone) {
-      const idx = buf.indexOf("\r\n\r\n");
-      if (idx < 0) return;
-      const head = buf.slice(0, idx).toString("utf8");
-      buf = buf.slice(idx + 4);
-      if (!/^HTTP\/1\.1 101\b/.test(head)) {
-        const first = head.split("\r\n")[0];
-        handlers.onError?.(new Error(`WS handshake failed: ${first}`));
-        finishClose();
-        return;
-      }
-      headerDone = true;
-      handlers.onOpen?.();
-    }
-
-    while (true) {
-      if (buf.length < 2) break;
-      const b0 = buf[0];
-      const b1 = buf[1];
-      const fin = (b0 & 0x80) !== 0;
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let len = b1 & 0x7f;
-      let off = 2;
-      if (len === 126) {
-        if (buf.length < 4) break;
-        len = buf.readUInt16BE(2);
-        off = 4;
-      } else if (len === 127) {
-        if (buf.length < 10) break;
-        const hi = buf.readUInt32BE(2);
-        const lo = buf.readUInt32BE(6);
-        len = hi * 4294967296 + lo;
-        off = 10;
-      }
-      if (masked) off += 4;
-      if (buf.length < off + len) break;
-      let data = buf.slice(off, off + len);
-      buf = buf.slice(off + len);
-      if (masked) {
-        const mask = buf.slice(off - 4, off);
-        for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
-      }
-
-      if (opcode === 0x9) {
-        wsSendFrame(sock, 0xa, data);
-        continue;
-      }
-      if (opcode === 0xa) continue;
-      if (opcode === 0x8) {
-        finishClose();
-        return;
-      }
-      if (opcode === 0x1 || opcode === 0x2) {
-        if (fin) {
-          handlers.onMessage?.(opcode === 0x1 ? data.toString("utf8") : data);
-        } else {
-          fragOpcode = opcode;
-          fragParts = [data];
-        }
-      } else if (opcode === 0x0) {
-        fragParts.push(data);
-        if (fin && fragOpcode != null) {
-          const all = Buffer.concat(fragParts);
-          handlers.onMessage?.(fragOpcode === 1 ? all.toString("utf8") : all);
-          fragOpcode = null;
-          fragParts = [];
-        }
-      }
-    }
-  });
-
-  sock.on("error", (err) => {
-    handlers.onError?.(err);
-    finishClose();
-  });
-  sock.on("close", finishClose);
-
-  return {
-    close() {
-      try {
-        wsSendFrame(sock, 0x8, Buffer.alloc(0));
-      } catch {}
-      try {
-        sock.destroy();
-      } catch {}
-    },
-  };
-}
-
-async function getWsTicket() {
-  try {
-    const data = await gateway("/api/v1/auth/ws-ticket", { method: "POST" });
-    return data?.ticket || null;
-  } catch {
-    return null;
-  }
-}
-
-function closeWs() {
-  wsToken++;
-  if (wsRetryTimer) {
-    clearTimeout(wsRetryTimer);
-    wsRetryTimer = null;
-  }
-  if (wsConn) {
-    try {
-      wsConn.close();
-    } catch {}
-    wsConn = null;
-  }
-}
-
-async function connectWs() {
-  if (!currentId) return;
-  closeWs();
-  const myToken = wsToken;
-  const myCascade = currentId;
-  try {
-    const ticket = await getWsTicket();
-    if (myToken !== wsToken || currentId !== myCascade) return;
-    const qs = new URLSearchParams({
-      cascadeId: myCascade,
-      format: "messages",
-      progress: "1",
-      retry: "1",
-    });
-    if (ticket) qs.set("ticket", ticket);
-    const url = `${GATEWAY.replace(/^http/, "ws")}/gateway/cascade/stream?${qs.toString()}`;
-    wsConn = openRawWs(url, {
-      onOpen: () => {
-        if (myToken !== wsToken) return;
-        wsReconnectAttempts = 0;
-        if (wsFailedNotice) {
-          printAsync(dim("[stream] reconnected"));
-          wsFailedNotice = false;
-        }
-        wsEverOpened = true;
-      },
-      onMessage: (raw) => {
-        if (myToken !== wsToken) return;
-        let data;
-        try {
-          data = JSON.parse(raw.toString());
-        } catch {
-          return;
-        }
-        if (data.cascadeId && data.cascadeId !== currentId) return;
-        if (data.type === "progress" || data.type === "noop" || data.type === "retry") return;
-        handleStreamPayload(data);
-      },
-      onError: (err) => {
-        if (myToken !== wsToken) return;
-        if (!wsFailedNotice) {
-          wsFailedNotice = true;
-          printAsync(dim(`[stream] ${err.message} — retrying…`));
-        }
-      },
-      onClose: () => {
-        if (myToken !== wsToken || currentId !== myCascade) return;
-        wsConn = null;
-        wsReconnectAttempts += 1;
-        const delay = Math.min(5000, 700 * Math.pow(1.7, Math.min(wsReconnectAttempts, 5)));
-        wsRetryTimer = setTimeout(() => {
-          if (myToken === wsToken && currentId === myCascade) connectWs();
-        }, delay);
-      },
-    });
-  } catch (err) {
-    if (myToken !== wsToken) return;
-    wsRetryTimer = setTimeout(() => {
-      if (myToken === wsToken && currentId === myCascade) connectWs();
-    }, 2000);
-  }
-}
-
-// ---------- stream payload handling ----------
-
-function updateSessionMeta(data) {
-  if (data.title && data.title !== sessionTitle) {
-    sessionTitle = data.title;
+  if (snap.trajectoryId) currentTrajectoryId = snap.trajectoryId;
+  if (snap.title && snap.title !== sessionTitle) {
+    sessionTitle = snap.title;
     setTerminalTitle(sessionTitle);
   }
-  if (typeof data.totalSteps === "number") sessionSteps = data.totalSteps;
-  if (data.activeModel) sessionModel = data.activeModel;
-  if (data.activeModelName) sessionModel = data.activeModelName;
-  if (data.status) sessionStatus = data.status;
-}
+  if (typeof snap.totalSteps === "number") sessionSteps = snap.totalSteps;
+  if (snap.activeModel) sessionModelId = snap.activeModel;
+  if (snap.activeModelName) sessionModelName = snap.activeModelName;
+  sessionStatus = snap.resolvedStatus || "IDLE";
 
-function isRunningPayload(data) {
-  if (data.status === "CASCADE_RUN_STATUS_RUNNING") return true;
-  if (data.hasRunningSubagents) return true;
-  const tasks = Array.isArray(data.runningTasks) ? data.runningTasks : [];
-  if (tasks.some((t) => t && !t.isDaemon)) return true;
-  return false;
-}
-
-function handleStreamPayload(data) {
-  updateSessionMeta(data);
-  if (Array.isArray(data.messages)) {
-    for (const m of data.messages) renderStreamMessage(m);
+  if (Array.isArray(snap.messages)) {
+    let msgs = snap.messages;
+    if (historyFloorId) {
+      const floorIdx = msgs.findIndex((m) => (m.id || `${m.type}-${m.stepIndex}`) === historyFloorId);
+      if (floorIdx > 0) msgs = msgs.slice(floorIdx);
+    }
+    for (const m of msgs) renderStreamMessage(m);
   }
 
-  const running = isRunningPayload(data);
-  const pi = data.pendingInteraction && !data.interactionDismissed ? data.pendingInteraction : null;
+  const running = Boolean(snap.isBusy);
+  const pi = snap.pendingInteraction;
+  canProceed = Boolean(snap.canProceed && !running);
+  proceedArtifactUri = snap.proceedArtifactUri || null;
 
   if (pi) {
     closeStreaming();
-    handlePendingInteraction(pi, running);
+    handlePendingInteraction(pi);
   } else if (awaitingInteraction) {
     awaitingInteraction = null;
     questionState = null;
     awaitingWriteIn = null;
+    printAsync(S.dim("[approval cleared]"));
+    promptNow();
+  }
+
+  if (canProceed && !pi) {
+    const noticeKey = `${currentId}:${proceedArtifactUri || ""}:${sessionSteps}`;
+    if (lastProceedNoticeKey !== noticeKey) {
+      lastProceedNoticeKey = noticeKey;
+      closeStreaming();
+      printAsync(
+        S.magenta("── PLAN READY TO PROCEED ── ") +
+          S.dim("run /proceed to approve & execute, or reply with feedback")
+      );
+      promptNow();
+    }
+  } else {
+    lastProceedNoticeKey = null;
   }
 
   if (running) {
-    setBusy(true);
-    if (!awaitingInteraction) reportState("working");
-  } else if (!awaitingInteraction) {
+    busy = true;
+    if (!awaitingInteraction) void herdr.reportState("working", { cascadeId: currentId });
+  } else if (awaitingInteraction || canProceed) {
+    busy = false;
+    void herdr.reportState("blocked", { cascadeId: currentId });
+  } else {
     if (busy) {
-      setBusy(false);
-      reportState("idle");
+      busy = false;
+      void herdr.reportState("idle", { cascadeId: currentId });
       closeStreaming();
-      printAsync(green(`✓ done`) + dim(` · ${sessionSteps} steps`));
+      printAsync(S.green("✓ done") + S.dim(` · ${sessionSteps} steps`));
       promptNow();
     } else {
-      setBusy(false);
-      if (lastHerdrState !== "blocked") reportState("idle");
+      busy = false;
+      if (herdr.getLastState() !== "blocked") {
+        void herdr.reportState("idle", { cascadeId: currentId });
+      }
     }
   }
 }
 
-function setBusy(value) {
-  busy = Boolean(value);
+function startWatching(cascadeId, { limit = opts.history } = {}) {
+  stopWatcher();
+  watcher = createCascadeWatcher(client, cascadeId, {
+    limit,
+    fallbackTrajectoryId: currentTrajectoryId,
+    onUpdate: (snap) => handleSnapshot(snap),
+    onDeleted: () => {
+      if (currentId !== cascadeId) return;
+      stopWatcher();
+      currentId = null;
+      currentTrajectoryId = "";
+      busy = false;
+      canProceed = false;
+      proceedArtifactUri = null;
+      awaitingInteraction = null;
+      questionState = null;
+      awaitingWriteIn = null;
+      void herdr.reportState("idle", { cascadeId: null });
+      printAsync(S.red("[session deleted on server]"));
+      promptNow();
+    },
+    onTransport: ({ transport, connected }) => {
+      if (transport === "ws" && connected && streamFailedNotice) {
+        streamFailedNotice = false;
+        printAsync(S.dim("[stream] reconnected"));
+      }
+    },
+    onError: (err) => {
+      if (!streamFailedNotice) {
+        streamFailedNotice = true;
+        printAsync(S.dim(`[stream] ${err.message} — polling fallback active…`));
+      }
+    },
+  });
+  watcher.start();
 }
 
 // ---------- attach / new / send ----------
@@ -1225,164 +689,171 @@ function printHeader({ isNew = false } = {}) {
   const title = isNew ? "New session" : sessionTitle;
   closeStreaming();
   printLine("");
-  printLine(`${dim("──")} ${bold(`mgy-cli · ${truncate(title, 68)}`)} ${dim("──")}`);
-  if (!isNew && currentId) printLine(dim(`id: ${currentId}`));
-  const st = sessionStatus === "CASCADE_RUN_STATUS_RUNNING" || sessionStatus === "RUNNING"
-    ? yellow("RUNNING")
-    : busy
-    ? yellow("RUNNING")
-    : dim("IDLE");
-  const model = sessionModel || selectedModel || "default";
-  printLine(`${dim("dir:")} ${workspaceDir}  ${dim("status:")} ${st}  ${dim("model:")} ${model}`);
-  printLine(dim("/help for commands · /quit to exit"));
+  printLine(`${S.dim("──")} ${S.bold(`mgy-cli · ${truncateText(title, 68)}`)} ${S.dim("──")}`);
+  if (!isNew && currentId) printLine(S.dim(`id: ${currentId}`));
+  const st = formatStatusBadge(busy ? "RUNNING" : sessionStatus, S).trim();
+  printLine(`${S.dim("dir:")} ${workspaceDir}  ${S.dim("status:")} ${st}  ${S.dim("model:")} ${displayModelLabel()}`);
+  printLine(S.dim("/help for commands · /quit to exit"));
 }
 
-async function attachSession(id, { startSource = "resume", printHistoryCount = opts.history } = {}) {
-  const data = await gateway(
-    `/gateway/cascade/messages?cascadeId=${encodeURIComponent(id)}&limit=${encodeURIComponent(String(printHistoryCount))}`
-  );
-  closeWs();
+async function attachSession(id, { startSource = "resume", printHistoryCount = opts.history, trajectoryId = "" } = {}) {
+  const data = await client.getMessages(id, {
+    limit: printHistoryCount,
+    fallbackTrajectoryId: trajectoryId,
+  });
+  stopWatcher();
   currentId = id;
+  currentTrajectoryId = data.trajectoryId || trajectoryId || "";
   sessionTitle = data.title || "(untitled)";
-  sessionStatus = data.status || "IDLE";
+  sessionStatus = data.resolvedStatus || "IDLE";
   sessionSteps = data.totalSteps || 0;
-  sessionModel = data.activeModelName || data.activeModel || selectedModel || null;
-  busy = sessionStatus === "CASCADE_RUN_STATUS_RUNNING";
+  sessionModelId = data.activeModel || null;
+  sessionModelName = data.activeModelName || null;
+  busy = Boolean(data.isBusy);
+  canProceed = Boolean(data.canProceed && !busy);
+  proceedArtifactUri = data.proceedArtifactUri || null;
+  lastProceedNoticeKey = null;
   rendered.clear();
+  historyFloorId = null;
   streamingOpen = false;
   awaitingInteraction = null;
   questionState = null;
   awaitingWriteIn = null;
+  handledInteractions.clear();
+
   setTerminalTitle(sessionTitle);
-  reportState(busy ? "working" : "idle");
-  setTimeout(() => reportSession(startSource), 120);
+  const initialHerdrState = busy ? "working" : data.pendingInteraction || canProceed ? "blocked" : "idle";
+  void herdr.reportState(initialHerdrState, { cascadeId: currentId });
+  void herdr.reportSession(currentId, startSource);
+
   printHeader();
   const msgs = Array.isArray(data.messages) ? data.messages : [];
   if (msgs.length > 0) {
-    if (data.hasMore) printLine(dim(`── last ${msgs.length} messages (older history hidden; /history N) ──`));
+    historyFloorId = msgs[0].id || `${msgs[0].type}-${msgs[0].stepIndex}`;
+    if (data.hasMore) printLine(S.dim(`── last ${msgs.length} messages (older history hidden; /history N) ──`));
     for (const m of msgs) {
       renderHistoryMessage(m);
-      rendered.set(m.id || `${m.type}-${m.stepIndex}`, { type: m.type || "agent", text: messageText(m) });
+      rendered.set(m.id || `${m.type}-${m.stepIndex}`, { type: m.type || "agent", text: messageTextForCli(m) });
     }
   }
-  if (data.pendingInteraction && !data.interactionDismissed) {
-    handlePendingInteraction(data.pendingInteraction, busy);
+  if (data.pendingInteraction) {
+    handlePendingInteraction(data.pendingInteraction);
+  } else if (canProceed) {
+    lastProceedNoticeKey = `${currentId}:${proceedArtifactUri || ""}:${sessionSteps}`;
+    printLine(
+      S.magenta("── PLAN READY TO PROCEED ── ") +
+        S.dim("run /proceed to approve & execute, or reply with feedback")
+    );
   }
-  connectWs();
+  startWatching(currentId, { limit: printHistoryCount });
   promptNow();
 }
 
-function startNewSession({ startSource = "new" } = {}) {
-  closeWs();
+function startNewSession() {
+  stopWatcher();
   currentId = null;
+  currentTrajectoryId = "";
   sessionTitle = "New session";
   sessionStatus = "IDLE";
-  sessionModel = selectedModel || null;
+  sessionModelId = null;
+  sessionModelName = null;
   sessionSteps = 0;
   busy = false;
+  canProceed = false;
+  proceedArtifactUri = null;
+  lastProceedNoticeKey = null;
   rendered.clear();
+  historyFloorId = null;
   streamingOpen = false;
   awaitingInteraction = null;
   questionState = null;
   awaitingWriteIn = null;
+  handledInteractions.clear();
   setTerminalTitle("New session");
-  reportState("idle");
+  void herdr.reportState("idle", { cascadeId: null });
   printHeader({ isNew: true });
   promptNow();
-  void startSource;
-}
-
-async function loadSlashCommands(force = false) {
-  if (!force && slashCommands && Date.now() - slashCommandsAt < 120000) return slashCommands;
-  try {
-    const data = await gateway("/gateway/slash-commands");
-    const cmds = Array.isArray(data?.commands) ? data.commands : [];
-    slashCommands = new Map(cmds.map((c) => [String(c.name).toLowerCase(), c]));
-    slashCommandsAt = Date.now();
-  } catch {
-    slashCommands = new Map();
-    slashCommandsAt = Date.now();
-  }
-  return slashCommands;
-}
-
-async function buildSendItems(text) {
-  const m = text.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
-  if (m) {
-    const cmds = await loadSlashCommands();
-    const name = m[1].toLowerCase();
-    const rest = (m[2] || "").trim();
-    if (cmds.has(name)) {
-      const items = [{ item: { slashCommand: { info: { name } } } }];
-      if (rest) items.push({ text: " " + rest });
-      return { items, display: rest ? `/${name} ${rest}` : `/${name}` };
-    }
-  }
-  return { items: [{ text }], display: text };
 }
 
 async function sendPrompt(text) {
   if (!text.trim()) return;
   closeStreaming();
-  const { items, display } = await buildSendItems(text);
-  const clientMsgId = `mgy-cli-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const model = selectedModel || undefined;
+  const outgoingModel = selectedModelId || undefined;
 
   if (!currentId) {
-    const isSlash = items.length > 0 && items[0].item;
-    const body = {
-      workspaceUri: pathToFileURL(workspaceDir).href,
-      prompt: isSlash ? "" : text,
-      model,
-    };
-    const data = await gateway("/gateway/cascade/new", {
-      method: "POST",
-      headers: { "X-Client-Message-Id": clientMsgId },
-      body: JSON.stringify(body),
-    });
-    if (!data?.cascadeId) throw new Error(data?.error || "failed to create session");
-    currentId = data.cascadeId;
-    sessionTitle = "New session";
-    sessionStatus = "CASCADE_RUN_STATUS_RUNNING";
-    busy = true;
-    rendered.clear();
-    reportState("working");
-    setTimeout(() => reportSession("new"), 120);
-    setTerminalTitle(sessionTitle);
-    printLine("");
-    printLine(dim(`session: ${currentId}`));
-    if (isSlash) {
-      await rpc(
-        "SendUserCascadeMessage",
-        { cascadeId: currentId, model, items },
-        { "X-Client-Message-Id": clientMsgId }
-      );
+    try {
+      const created = await client.createSession({
+        workspaceDir,
+        prompt: text,
+        model: outgoingModel,
+      });
+      currentId = created.cascadeId;
+      currentTrajectoryId = "";
+      sessionTitle = "New session";
+      sessionStatus = "RUNNING";
+      busy = true;
+      canProceed = false;
+      proceedArtifactUri = null;
+      rendered.clear();
+      void herdr.reportState("working", { cascadeId: currentId });
+      void herdr.reportSession(currentId, "new");
+      setTerminalTitle(sessionTitle);
+      printLine("");
+      printLine(S.dim(`session: ${currentId}`));
+      startWatching(currentId, { limit: opts.history });
+      promptNow();
+      return;
+    } catch (err) {
+      if (err?.cascadeId) {
+        // Retain created cascadeId even if follow-up slash send failed.
+        currentId = err.cascadeId;
+        sessionTitle = "New session";
+        sessionStatus = "IDLE";
+        busy = false;
+        void herdr.reportSession(currentId, "new");
+        printAsync(S.yellow(`session created (${currentId}), but initial command failed: ${err.message}`));
+        startWatching(currentId, { limit: opts.history });
+        promptNow();
+        return;
+      }
+      throw err;
     }
-    connectWs();
-    promptNow();
-    return;
   }
 
-  const payload = {
+  const res = await client.sendMessage({
     cascadeId: currentId,
-    items,
-    model,
-  };
-  if (busy) payload.deliveryStrategy = 2; // WHEN_IDLE
-  await rpc("SendUserCascadeMessage", payload, { "X-Client-Message-Id": clientMsgId });
-  if (busy) {
-    printAsync(dim(`[queued] ${truncate(display, 100)}`));
+    text,
+    model: outgoingModel,
+    queueIfBusy: "auto",
+    isBusy: busy,
+  });
+
+  if (res.queued) {
+    printAsync(S.dim(`[queued] ${truncateText(res.display, 100)}`));
   } else {
     busy = true;
-    sessionStatus = "CASCADE_RUN_STATUS_RUNNING";
-    reportState("working");
+    canProceed = false;
+    sessionStatus = "RUNNING";
+    void herdr.reportState("working", { cascadeId: currentId });
   }
 }
 
 // ---------- local commands ----------
 
+function printSessionTable(sessions) {
+  if (!sessions.length) {
+    printLine("No sessions found.");
+    return;
+  }
+  const rows = sessions.slice(0, 25);
+  rows.forEach((s, idx) => printLine(formatSessionRow(s, idx, S)));
+  if (sessions.length > rows.length) {
+    printLine(S.dim(`… ${sessions.length - rows.length} older sessions omitted`));
+  }
+}
+
 async function cmdList() {
-  const sessions = await listSessions();
+  const sessions = await client.listSessions();
   lastSessionList = sessions;
   printAsync("");
   printSessionTable(sessions);
@@ -1390,11 +861,11 @@ async function cmdList() {
 
 async function cmdAttach(arg) {
   if (!arg) throw new Error("usage: /attach <id|#|title>");
-  const sessions = await listSessions();
+  const sessions = await client.listSessions();
   if (!lastSessionList.length) lastSessionList = sessions;
-  const match = resolveSessionArg(arg, sessions);
+  const match = resolveSessionArg(arg, sessions, lastSessionList);
   if (!match) throw new Error(`session not found: ${arg}`);
-  await attachSession(match.id, { startSource: "resume" });
+  await attachSession(match.id, { startSource: "resume", trajectoryId: match.trajectoryId });
 }
 
 async function cmdHistory(arg) {
@@ -1403,12 +874,12 @@ async function cmdHistory(arg) {
     return;
   }
   const n = Math.max(1, Math.min(100, parseInt(arg || "20", 10) || 20));
-  const data = await gateway(`/gateway/cascade/messages?cascadeId=${encodeURIComponent(currentId)}&limit=${n}`);
+  const data = await client.getMessages(currentId, { limit: n, fallbackTrajectoryId: currentTrajectoryId });
   const msgs = Array.isArray(data.messages) ? data.messages : [];
   printAsync("");
-  if (data.hasMore) printAsync(dim(`── last ${msgs.length} messages ──`));
+  if (data.hasMore) printAsync(S.dim(`── last ${msgs.length} messages ──`));
   for (const m of msgs) {
-    const block = formatMessageBlock(m, true);
+    const block = formatMessageBlock(m, S);
     if (block) printAsync(block);
   }
 }
@@ -1418,10 +889,34 @@ function cmdStatus() {
   printAsync(`session: ${currentId || "(new, not created yet)"}`);
   printAsync(`title:   ${sessionTitle}`);
   printAsync(`status:  ${sessionStatus}${busy ? " (busy)" : ""}`);
-  printAsync(`model:   ${sessionModel || selectedModel || "default"}`);
+  printAsync(`model:   ${displayModelLabel()}`);
   printAsync(`steps:   ${sessionSteps}`);
   printAsync(`dir:     ${workspaceDir}`);
-  if (awaitingInteraction) printAsync(`approval waiting: ${awaitingInteraction.type} step ${awaitingInteraction.stepIndex}`);
+  if (canProceed) printAsync(`action:  plan ready to proceed (/proceed)`);
+  if (awaitingInteraction) {
+    printAsync(`approval waiting: ${awaitingInteraction.type} step ${awaitingInteraction.stepIndex}`);
+  }
+}
+
+async function cmdProceed() {
+  if (!currentId) {
+    printAsync("No active session.");
+    return;
+  }
+  try {
+    await client.proceedPlan({
+      cascadeId: currentId,
+      proceedArtifactUri: proceedArtifactUri || undefined,
+      model: selectedModelId || undefined,
+    });
+    canProceed = false;
+    busy = true;
+    sessionStatus = "RUNNING";
+    void herdr.reportState("working", { cascadeId: currentId });
+    printAsync(S.green("✓ plan proceed sent"));
+  } catch (err) {
+    printAsync(S.red(`proceed failed: ${err.message}`));
+  }
 }
 
 async function cmdStop() {
@@ -1430,59 +925,68 @@ async function cmdStop() {
     return;
   }
   try {
-    const data = await rpc("ForceStopCascadeTree", { conversationId: currentId });
-    const stopped = data?.stoppedConversationIds || [];
-    printAsync(green(`stopped${stopped.length ? ": " + stopped.join(", ") : " (nothing was running)"}`));
-    awaitingInteraction = null;
+    const { stoppedConversationIds, state } = await client.stopCascade(currentId);
+    const remainingBusy = Boolean(state?.isBusy);
+    busy = remainingBusy;
+    sessionStatus = state?.resolvedStatus || (remainingBusy ? "RUNNING" : "IDLE");
+    awaitingInteraction = state?.pendingInteraction || null;
     questionState = null;
     awaitingWriteIn = null;
-    busy = false;
-    reportState("idle");
+    void herdr.reportState(remainingBusy ? "working" : "idle", { cascadeId: currentId });
+    const note = stoppedConversationIds.length
+      ? `: ${stoppedConversationIds.join(", ")}`
+      : " (nothing was running)";
+    const extra = remainingBusy ? " — background tasks still active" : "";
+    printAsync(S.green(`stopped${note}`) + (extra ? S.yellow(extra) : ""));
   } catch (err) {
-    printAsync(red(`stop failed: ${err.message}`));
+    printAsync(S.red(`stop failed: ${err.message}`));
   }
 }
 
 async function cmdModel(arg) {
   if (!arg) {
-    const data = await gateway("/gateway/models");
-    const models = Array.isArray(data?.models) ? data.models : [];
+    const { models } = await client.getModels({ force: true });
     printAsync("");
-    printAsync(`current: ${sessionModel || selectedModel || "default"}`);
+    printAsync(`current: ${displayModelLabel()}`);
     for (const m of models) {
-      const mark = selectedModel && (selectedModel === m.id || selectedModel === m.name) ? "*" : " ";
+      const mark = selectedModelId === m.id ? "*" : " ";
       printAsync(`${mark} ${m.id.padEnd(28)} ${m.name || ""}`);
     }
-    printAsync(dim("use: /model <id or unique name substring>"));
+    printAsync(S.dim("use: /model <id or unique name substring> · /model clear"));
     return;
   }
-  const data = await gateway("/gateway/models");
-  const models = Array.isArray(data?.models) ? data.models : [];
-  const lower = arg.toLowerCase();
-  const exact = models.find((m) => m.id === arg || (m.name || "").toLowerCase() === lower);
-  const partial = exact ? [exact] : models.filter((m) => m.id.toLowerCase().includes(lower) || (m.name || "").toLowerCase().includes(lower));
-  if (partial.length !== 1) {
-    printAsync(red(partial.length ? `ambiguous model: ${partial.map((m) => m.id).join(", ")}` : `model not found: ${arg}`));
+  if (/^(clear|default|reset)$/i.test(arg.trim())) {
+    selectedModelId = null;
+    selectedModelName = null;
+    printAsync(S.green("model override cleared — using session/server default"));
     return;
   }
-  selectedModel = partial[0].id;
-  printAsync(green(`model set: ${partial[0].name || partial[0].id} (${partial[0].id}) — applies to outgoing messages`));
+  const { models } = await client.getModels();
+  try {
+    const resolved = resolveCanonicalModel(arg, models);
+    selectedModelId = resolved.id;
+    selectedModelName = resolved.name;
+    printAsync(S.green(`model set: ${resolved.name} (${resolved.id}) — applies to outgoing messages`));
+  } catch (err) {
+    printAsync(S.red(err.message));
+  }
 }
 
 function cmdHelp() {
   printAsync("");
-  printAsync(bold("Commands"));
+  printAsync(S.bold("Commands"));
   printAsync("  /help                     this help");
   printAsync("  /new [prompt]             start a new session");
   printAsync("  /list                     list recent sessions");
   printAsync("  /attach <id|#|title>      switch session");
   printAsync("  /history [N]              reprint last N messages (default 20)");
   printAsync("  /status                   session state");
+  printAsync("  /proceed                  proceed with pending plan");
   printAsync("  /stop                     force-stop current cascade tree");
-  printAsync("  /model [query]            list or select model for outgoing messages");
+  printAsync("  /model [query|clear]      list, set, or clear model override");
   printAsync("  /quit                     exit (turn keeps running on server)");
-  printAsync(dim("  Any other line is sent to agy; lines ending with \\ join multi-line."));
-  printAsync(dim("  While busy, text is queued (WHEN_IDLE). Approval cards accept number/y/n/write-in/s."));
+  printAsync(S.dim("  Any other line is sent to agy; lines ending with \\ join multi-line."));
+  printAsync(S.dim("  While busy, text is queued (WHEN_IDLE). Approval cards accept number/y/n/write-in/s."));
 }
 
 let multiline = [];
@@ -1522,7 +1026,23 @@ async function handleLine(line) {
     const m = trimmed.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
     const cmd = (m?.[1] || "").toLowerCase();
     const arg = (m?.[2] || "").trim();
-    const local = new Set(["help", "new", "list", "sessions", "attach", "use", "switch", "history", "status", "stop", "cancel", "model", "quit", "exit"]);
+    const local = new Set([
+      "help",
+      "new",
+      "list",
+      "sessions",
+      "attach",
+      "use",
+      "switch",
+      "history",
+      "status",
+      "proceed",
+      "stop",
+      "cancel",
+      "model",
+      "quit",
+      "exit",
+    ]);
     if (local.has(cmd)) {
       try {
         switch (cmd) {
@@ -1548,6 +1068,9 @@ async function handleLine(line) {
           case "status":
             cmdStatus();
             break;
+          case "proceed":
+            await cmdProceed();
+            break;
           case "stop":
           case "cancel":
             await cmdStop();
@@ -1557,13 +1080,11 @@ async function handleLine(line) {
             break;
           case "quit":
           case "exit":
-            closeWs();
-            releaseHerdr();
-            rl.close();
-            process.exit(0);
+            await shutdown(0);
+            return;
         }
       } catch (err) {
-        printAsync(red(err.message));
+        printAsync(S.red(err.message));
       }
       promptNow();
       return;
@@ -1573,7 +1094,7 @@ async function handleLine(line) {
   try {
     await sendPrompt(trimmed);
   } catch (err) {
-    printAsync(red(`send failed: ${err.message}`));
+    printAsync(S.red(`send failed: ${err.message}`));
   }
   promptNow();
 }
@@ -1582,27 +1103,33 @@ async function handleLine(line) {
 
 async function main() {
   try {
-    const st = await gateway("/gateway/status");
-    if (!st?.upstream?.is_healthy) {
-      printLine(yellow("warning: mgy upstream not connected — run `mgy status` / `mgy service restart`"));
+    const st = await client.getStatus();
+    if (!st.upstream.isHealthy) {
+      printLine(S.yellow("warning: mgy upstream not connected — run `mgy status` / `mgy service restart`"));
     }
   } catch (err) {
-    console.error(`mgy-cli: cannot reach mgy gateway at ${GATEWAY}: ${err.message}`);
+    console.error(`mgy-cli: cannot reach mgy gateway at ${client.redactedBaseUrl}: ${err.message}`);
     console.error("Start it with: mgy service start (or set --gateway / MGY_URL)");
     process.exit(1);
   }
 
-  if (opts.dir) {
+  workspaceDir = canonicalizePath(opts.dir);
+  herdr.setWorkspaceDir(workspaceDir);
+
+  if (opts.model) {
     try {
-      workspaceDir = fs.realpathSync(opts.dir);
-    } catch {
-      workspaceDir = path.resolve(opts.dir);
+      const resolved = await client.resolveModel(opts.model);
+      selectedModelId = resolved.id;
+      selectedModelName = resolved.name;
+    } catch (err) {
+      console.error(`mgy-cli: ${err.message}`);
+      process.exit(2);
     }
   }
 
   if (opts.list) {
     try {
-      lastSessionList = await listSessions();
+      lastSessionList = await client.listSessions();
       printSessionTable(lastSessionList);
     } catch (err) {
       console.error(`mgy-cli: ${err.message}`);
@@ -1614,16 +1141,19 @@ async function main() {
   let initial = null;
   try {
     if (opts.attach) {
-      const sessions = await listSessions();
+      const sessions = await client.listSessions();
       lastSessionList = sessions;
-      initial = resolveSessionArg(opts.attach, sessions);
+      initial = resolveSessionArg(opts.attach, sessions, lastSessionList);
       if (!initial) throw new Error(`session not found: ${opts.attach}`);
     } else if (opts.cont) {
-      const sessions = await listSessions();
+      const sessions = await client.listSessions();
       lastSessionList = sessions;
-      const cwdSessions = sessions.filter(cwdMatches);
-      initial = cwdSessions[0] || sessions[0] || null;
-      if (!initial) printLine(dim(`No sessions yet in ${workspaceDir}; starting new.`));
+      const ranked = sessions
+        .map((s) => ({ s, rank: cwdMatchRank(s.paths, workspaceDir) }))
+        .filter((x) => x.rank > 0)
+        .sort((a, b) => b.rank - a.rank || String(b.s.lastModifiedTime).localeCompare(String(a.s.lastModifiedTime)));
+      initial = ranked[0]?.s || sessions[0] || null;
+      if (!initial) printLine(S.dim(`No sessions yet in ${workspaceDir}; starting new.`));
     }
   } catch (err) {
     console.error(`mgy-cli: ${err.message}`);
@@ -1631,10 +1161,17 @@ async function main() {
   }
 
   if (!opts.fresh && initial) {
-    await attachSession(initial.id, { startSource: "resume" });
+    await attachSession(initial.id, { startSource: "resume", trajectoryId: initial.trajectoryId });
   } else {
     startNewSession();
   }
+
+  process.on("SIGTERM", () => {
+    void shutdown(0);
+  });
+  process.on("SIGHUP", () => {
+    void shutdown(0);
+  });
 
   rl = readline.createInterface({
     input: process.stdin,
@@ -1644,17 +1181,16 @@ async function main() {
   });
   rl.on("line", (line) => {
     inputChain = inputChain.then(() => handleLine(line)).catch((err) => {
-      printAsync(red(err.message));
+      printAsync(S.red(err.message));
       promptNow();
     });
   });
   rl.on("SIGINT", () => {
-    // Ctrl+C at prompt: clear current input instead of killing a running turn.
-    if (awaitingInteraction) {
+    if (awaitingInteraction || awaitingWriteIn) {
       awaitingInteraction = null;
       questionState = null;
       awaitingWriteIn = null;
-      printAsync(dim("approval left pending on server (answer from another client or /stop)"));
+      printAsync(S.dim("approval left pending on server (answer from another client or /stop)"));
       promptNow();
     } else {
       out("\n");
@@ -1662,8 +1198,7 @@ async function main() {
     }
   });
   rl.on("close", () => {
-    closeWs();
-    releaseHerdr();
+    void inputChain.finally(() => shutdown(0));
   });
   promptNow();
 }

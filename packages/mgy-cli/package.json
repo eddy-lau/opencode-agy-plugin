@@ -2,10 +2,14 @@
   "name": "mgy-cli",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Line-oriented Herdr-friendly terminal client for agy sessions via the mgy gateway",
   "license": "MIT",
   "bin": {
     "mgy-cli": "./bin/mgy-cli"
+  },
+  "dependencies": {
+    "@mgy-toolkit/gateway-client": "workspace:*"
   },
   "engines": {
     "node": ">=20"
