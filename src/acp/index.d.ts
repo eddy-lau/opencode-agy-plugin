@@ -67,6 +67,7 @@ export function cwdMatches(session: { paths?: string[] }, targetDir: string): bo
 export function buildAcpSpawnArgs(opts?: {
   processPerSession?: boolean;
   sandbox?: boolean;
+  dangerouslySkipPermissions?: boolean;
   addDirs?: string[];
   agent?: string;
   logFile?: string;
@@ -253,6 +254,7 @@ export interface GatewayStatus {
     error: number;
     idle: number;
   };
+  skipPermissions?: boolean;
   unifiedCursorCascadeId: string | null;
   raw: Record<string, unknown>;
 }
@@ -305,6 +307,7 @@ export interface AcpClientOptions {
   env?: NodeJS.ProcessEnv;
   processPerSession?: boolean;
   sandbox?: boolean;
+  dangerouslySkipPermissions?: boolean;
   addDirs?: string[];
   agent?: string;
   logFile?: string;
@@ -335,6 +338,8 @@ export interface GatewayClient {
   agyBin: string;
   transport: "acp";
   isConnected(): boolean;
+  getDangerouslySkipPermissions(): boolean;
+  setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;
   getStatus(): Promise<GatewayStatus>;
   listSessions(opts?: { includeArchived?: boolean; cwd?: string }): Promise<SessionSummary[]>;
   getMessages(

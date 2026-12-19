@@ -23,11 +23,12 @@ const CLIENT_INFO_VERSION = "0.2.0";
 
 /**
  * Builds the official `agy acp` CLI argument vector.
- * Never passes `--dangerously-skip-permissions`.
+ * Only passes `--dangerously-skip-permissions` when explicitly opted in (`dangerouslySkipPermissions: true`).
  *
  * @param {{
  *   processPerSession?: boolean,
  *   sandbox?: boolean,
+ *   dangerouslySkipPermissions?: boolean,
  *   addDirs?: string[],
  *   agent?: string,
  *   logFile?: string,
@@ -38,6 +39,9 @@ export function buildAcpSpawnArgs(opts = {}) {
   const args = ["acp"];
   if (opts.processPerSession) args.push("--process-per-session");
   if (opts.sandbox) args.push("--sandbox");
+  if (opts.dangerouslySkipPermissions === true) {
+    args.push("--dangerously-skip-permissions");
+  }
   if (Array.isArray(opts.addDirs)) {
     for (const dir of opts.addDirs) {
       const clean = String(dir || "").trim();
@@ -74,6 +78,7 @@ export class AcpTransport {
    *   env?: NodeJS.ProcessEnv,
    *   processPerSession?: boolean,
    *   sandbox?: boolean,
+   *   dangerouslySkipPermissions?: boolean,
    *   addDirs?: string[],
    *   agent?: string,
    *   logFile?: string,
@@ -92,7 +97,19 @@ export class AcpTransport {
     this.env = options.env || process.env;
     this.agyBin = resolveAgyBin(options.agyBin, this.env);
     this.cwd = options.cwd || process.cwd();
-    this.spawnArgs = buildAcpSpawnArgs(options);
+    this.spawnOptions = {
+      processPerSession: Boolean(options.processPerSession),
+      sandbox: Boolean(options.sandbox),
+      addDirs: options.addDirs,
+      agent: options.agent,
+      logFile: options.logFile,
+      disableTelemetry: Boolean(options.disableTelemetry),
+    };
+    this.dangerouslySkipPermissions = options.dangerouslySkipPermissions === true;
+    this.spawnArgs = buildAcpSpawnArgs({
+      ...this.spawnOptions,
+      dangerouslySkipPermissions: this.dangerouslySkipPermissions,
+    });
     this.clientName = options.clientName || "opencode-agy-plugin";
     this.clientVersion = options.clientVersion || CLIENT_INFO_VERSION;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
@@ -538,56 +555,94 @@ export class AcpTransport {
     }
   }
 
-  /**
-   * Gracefully shuts down the owned `agy acp` subprocess.
-   */
-  async close() {
-    if (this.closed) return;
-    this.closed = true;
+  async _stopChildProcess(reason) {
     const child = this.proc;
     this.proc = null;
     this.initialized = false;
     this.initPromise = null;
 
-    const closeErr = new GatewayError("ACP transport closed", { code: "aborted" });
+    const closeErr = new GatewayError(reason, { code: "aborted" });
     for (const [, entry] of this.pending) {
       if (entry.timer) clearTimeout(entry.timer);
       entry.reject(closeErr);
     }
     this.pending.clear();
 
-    if (!child) return;
+    if (child) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killTimer);
+          resolve();
+        };
 
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(killTimer);
-        resolve();
-      };
+        const killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          done();
+        }, 1500);
+        killTimer.unref?.();
 
-      const killTimer = setTimeout(() => {
+        child.once("exit", done);
         try {
-          child.kill("SIGKILL");
+          child.stdin?.end?.();
         } catch {
           // ignore
         }
-        done();
-      }, 1500);
-      killTimer.unref?.();
+        try {
+          if (!child.killed) child.kill("SIGTERM");
+        } catch {
+          done();
+        }
+      });
+    }
 
-      child.once("exit", done);
+    if (this.onDisconnect) {
       try {
-        child.stdin?.end?.();
+        this.onDisconnect(reason);
       } catch {
-        // ignore
+        // ignore observer errors
       }
-      try {
-        if (!child.killed) child.kill("SIGTERM");
-      } catch {
-        done();
-      }
+    }
+  }
+
+  /**
+   * Reconfigures `--dangerously-skip-permissions` on the single owned `agy acp` subprocess.
+   * Stops the active subprocess (if running) so the next `ensureConnected()` spawns with the new flag.
+   *
+   * @param {boolean} enabled
+   */
+  async setDangerouslySkipPermissions(enabled) {
+    if (this.closed) {
+      throw new GatewayError("ACP client has been closed", { code: "unreachable" });
+    }
+    const next = Boolean(enabled);
+    if (this.dangerouslySkipPermissions === next) {
+      return { skipPermissions: next, restarted: false };
+    }
+    this.dangerouslySkipPermissions = next;
+    this.spawnArgs = buildAcpSpawnArgs({
+      ...this.spawnOptions,
+      dangerouslySkipPermissions: next,
     });
+    if (this.proc && !this.proc.killed) {
+      await this._stopChildProcess("Reconfiguring agy acp permissions");
+      return { skipPermissions: next, restarted: true };
+    }
+    return { skipPermissions: next, restarted: false };
+  }
+
+  /**
+   * Gracefully shuts down the owned `agy acp` subprocess.
+   */
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    await this._stopChildProcess("ACP transport closed");
   }
 }

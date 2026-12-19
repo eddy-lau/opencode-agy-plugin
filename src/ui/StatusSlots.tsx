@@ -1,6 +1,6 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
-import type { RpcGatewayStatus, RpcSessionBindingState } from "../rpc.ts"
+import { formatRpcError, type RpcGatewayStatus, type RpcSessionBindingState } from "../rpc.ts"
 import { copyToClipboard } from "./clipboard.ts"
 import { createTypedAgyRpc } from "./rpc-client.ts"
 
@@ -12,6 +12,10 @@ let activeSubscribers = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeStatusEvent: (() => void) | null = null
 let inflight = false
+
+export function getSharedGatewayStatus(): RpcGatewayStatus | null {
+  return sharedStatus()
+}
 
 export function updateSharedGatewayStatus(next: RpcGatewayStatus) {
   setSharedStatus(next)
@@ -113,33 +117,45 @@ export function AgyPromptFooterSlot(props: {
   })
 
   onMount(() => {
+    const release = subscribeSharedGatewayStatus(context)
     const unsub = rpc.on("session.bound", (event) => {
       const here = context.location?.directory
       if (here && event.location?.directory && event.location.directory !== here) return
       const payload = event.data
+      if (typeof payload.skipPermissions === "boolean") {
+        setBinding((prev) => (prev ? { ...prev, skipPermissions: payload.skipPermissions } : prev))
+      }
       const sid = props.sessionID
       if (!payload.sessionID || !sid || payload.sessionID === sid) {
         void refreshBinding(sid)
       }
     })
-    onCleanup(unsub)
+    onCleanup(() => {
+      release()
+      unsub()
+    })
   })
+
+  const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions)
 
   const label = () => {
     const cid = binding()?.cascadeId
-    return cid ? `agy:${cid.slice(0, 8)}` : "agy"
+    const base = cid ? `agy:${cid.slice(0, 8)}` : "agy"
+    return skipPermissions() ? `${base} [skip-perms]` : base
   }
+
+  const fg = () => (skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted)
 
   return (
     <Show when={isAgyModel()}>
       <box flexShrink={0} onMouseDown={() => context.keymap.dispatch("agy.traffic")}>
-        <text fg={context.theme.text.muted} wrapMode="none">{` · ${label()}`}</text>
+        <text fg={fg()} wrapMode="none">{` · ${label()}`}</text>
       </box>
     </Show>
   )
 }
 
-export function AgySidebarSlot(props: { sessionID?: string }) {
+export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions?: () => void }) {
   const context = usePlugin()
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default())
   const [binding, setBinding] = createSignal<RpcSessionBindingState | null>(null)
@@ -157,6 +173,9 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
       const here = context.location?.directory
       if (here && event.location?.directory && event.location.directory !== here) return
       const payload = event.data
+      if (typeof payload.skipPermissions === "boolean") {
+        setBinding((prev) => (prev ? { ...prev, skipPermissions: payload.skipPermissions } : prev))
+      }
       const sid = props.sessionID
       if (!payload.sessionID || !sid || payload.sessionID === sid) {
         void refreshBinding(sid)
@@ -177,6 +196,8 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
 
   const isAgyActive = () =>
     context.ui.model.current()?.providerID === "agy" || Boolean(binding()?.cascadeId)
+
+  const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions)
 
   const stateColor = () => {
     const st = sharedStatus()
@@ -200,10 +221,36 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
     return `agy: ${parts.join(" · ")}`
   }
 
+  const restorePermissions = async () => {
+    if (props.onRestorePermissions) {
+      props.onRestorePermissions()
+      return
+    }
+    try {
+      const res = await rpc.skipPermissionsSet({ enabled: false })
+      context.ui.toast.show({
+        title: "Antigravity",
+        message: res.restarted
+          ? "Normal agy acp permissions restored"
+          : "Already using normal interactive permissions",
+        variant: "info",
+        duration: 2800,
+      })
+    } catch (err) {
+      context.ui.toast.show({
+        title: "Antigravity",
+        message: formatRpcError(err),
+        variant: "error",
+      })
+    }
+  }
+
   const copyAttachCmd = async () => {
     const cid = binding()?.cascadeId
     if (!cid) return
-    const cmd = `agy --resume ${cid}`
+    const cmd = skipPermissions()
+      ? `agy --dangerously-skip-permissions --resume ${cid}`
+      : `agy --resume ${cid}`
     const ok = await copyToClipboard(cmd)
     context.ui.toast.show({
       title: "Antigravity",
@@ -230,6 +277,11 @@ export function AgySidebarSlot(props: { sessionID?: string }) {
       <box onMouseDown={() => context.keymap.dispatch("agy.open")}>
         <text fg={stateColor()}>{label()}</text>
       </box>
+      <Show when={skipPermissions()}>
+        <box onMouseDown={() => void restorePermissions()}>
+          <text fg={context.theme.text.feedback.warning.base}>⚠ skip-perms (click to restore)</text>
+        </box>
+      </Show>
       <Show
         when={isAgyActive()}
         fallback={
@@ -273,13 +325,14 @@ export function AgyHomeFooterSlot() {
     const tags: string[] = []
     if (st.summary.runningCount > 0) tags.push(`${st.summary.runningCount} run`)
     if (st.summary.actionCount > 0) tags.push(`${st.summary.actionCount} act`)
-    return tags.length > 0 ? `agy:${tags.join("/")}` : `agy:${st.summary.totalActive}`
+    const base = tags.length > 0 ? `agy:${tags.join("/")}` : `agy:${st.summary.totalActive}`
+    return st.skipPermissions ? `${base} [skip-perms]` : base
   }
 
   const fg = () => {
     const st = sharedStatus()
     if (!st || !st.connected) return context.theme.text.faint
-    if (!st.upstreamHealthy) return context.theme.text.feedback.warning.base
+    if (!st.upstreamHealthy || st.skipPermissions) return context.theme.text.feedback.warning.base
     if (st.summary.actionCount > 0) return context.theme.text.feedback.info.base
     if (st.summary.runningCount > 0) return context.theme.text.feedback.warning.base
     return context.theme.text.muted

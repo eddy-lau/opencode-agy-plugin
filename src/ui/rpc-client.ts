@@ -77,6 +77,7 @@ export interface TypedAgyRpcClient {
     model?: string
   }): Promise<RpcAttachNativeResponse>
   sessionBindingGet(input?: { sessionID?: string }): Promise<RpcSessionBindingState>
+  skipPermissionsSet(input: { enabled: boolean }): Promise<{ skipPermissions: boolean; restarted: boolean }>
   trafficList(input?: {
     sessionID?: string
     cascadeId?: string
@@ -162,6 +163,8 @@ export function createTypedAgyRpc(
       raw.sessionAttachNative(input, opts()) as Promise<RpcAttachNativeResponse>,
     sessionBindingGet: (input = {}) =>
       raw.sessionBindingGet(input, opts()) as Promise<RpcSessionBindingState>,
+    skipPermissionsSet: (input) =>
+      raw.skipPermissionsSet(input, opts()) as Promise<{ skipPermissions: boolean; restarted: boolean }>,
     trafficList: (input = {}) =>
       raw.trafficList(input, opts()) as Promise<RpcTrafficListResponse>,
     trafficSubscribe: (input) =>

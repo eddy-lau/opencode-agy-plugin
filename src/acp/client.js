@@ -28,6 +28,7 @@ const VALID_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{4,127}$/;
  *   env?: NodeJS.ProcessEnv,
  *   processPerSession?: boolean,
  *   sandbox?: boolean,
+ *   dangerouslySkipPermissions?: boolean,
  *   addDirs?: string[],
  *   agent?: string,
  *   logFile?: string,
@@ -62,6 +63,7 @@ export function createAcpClient(options = {}) {
     env,
     processPerSession: Boolean(options.processPerSession),
     sandbox: Boolean(options.sandbox),
+    dangerouslySkipPermissions: options.dangerouslySkipPermissions === true,
     addDirs: options.addDirs,
     agent: options.agent,
     logFile: options.logFile,
@@ -196,9 +198,33 @@ export function createAcpClient(options = {}) {
         authMethods: init.authMethods || [],
       },
       summary,
+      skipPermissions: Boolean(transport.dangerouslySkipPermissions),
       unifiedCursorCascadeId: null,
       raw: init,
     };
+  }
+
+  function getDangerouslySkipPermissions() {
+    return Boolean(transport.dangerouslySkipPermissions);
+  }
+
+  async function setDangerouslySkipPermissions(enabled) {
+    const next = Boolean(enabled);
+    if (transport.dangerouslySkipPermissions === next) {
+      await transport.ensureConnected();
+      return { skipPermissions: next, restarted: false };
+    }
+    for (const sess of store.sessions.values()) {
+      if (sess.isBusy) {
+        throw new GatewayError(
+          "Cannot toggle --dangerously-skip-permissions while an agy turn is still running. Wait for it to finish or stop it first.",
+          { code: "busy", status: 409, cascadeId: sess.id }
+        );
+      }
+    }
+    const res = await transport.setDangerouslySkipPermissions(next);
+    await transport.ensureConnected();
+    return res;
   }
 
   async function listSessions(opts = {}) {
@@ -663,6 +689,8 @@ export function createAcpClient(options = {}) {
     agyBin,
     transport: "acp",
     isConnected,
+    getDangerouslySkipPermissions,
+    setDangerouslySkipPermissions,
     getStatus,
     listSessions,
     getMessages,

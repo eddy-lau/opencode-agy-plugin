@@ -179,7 +179,7 @@ describe("url, agy binary resolution & workspace helpers", () => {
     expect(out).toContain("token=REDACTED");
   });
 
-  test("buildAcpSpawnArgs supports official flags and never skips permissions", () => {
+  test("buildAcpSpawnArgs supports official flags and only emits --dangerously-skip-permissions when explicitly opted in", () => {
     const args = buildAcpSpawnArgs({
       processPerSession: true,
       sandbox: true,
@@ -200,6 +200,9 @@ describe("url, agy binary resolution & workspace helpers", () => {
       "--disable-telemetry",
     ]);
     expect(args).not.toContain("--dangerously-skip-permissions");
+
+    const skipArgs = buildAcpSpawnArgs({ dangerouslySkipPermissions: true });
+    expect(skipArgs).toEqual(["acp", "--dangerously-skip-permissions"]);
   });
 
   test("bidirectional cwdMatches with realpath canonicalization", () => {
@@ -732,5 +735,96 @@ describe("official agy acp client & push watcher", () => {
     expect(setModes).toEqual(["plan", "accept-edits", "auto"]);
 
     await client.close();
+  });
+
+  test("setDangerouslySkipPermissions restarts single subprocess, reloads sessions, and guards busy turns", async () => {
+    let loadCalls = 0;
+    let releasePrompt = null;
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-skip-5555",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/load": async (params) => {
+        loadCalls += 1;
+        return {
+          sessionId: params.sessionId,
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/prompt": async () =>
+        new Promise((resolve) => {
+          if (releasePrompt === "immediate") {
+            resolve({ stopReason: "end_turn" });
+            return;
+          }
+          releasePrompt = () => resolve({ stopReason: "end_turn" });
+        }),
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+
+    // Default starts strictly interactive without --dangerously-skip-permissions
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([["acp"]]);
+    expect(client.getDangerouslySkipPermissions()).toBe(false);
+    expect((await client.getStatus()).skipPermissions).toBe(false);
+
+    // Enable -> restarts single subprocess with --dangerously-skip-permissions
+    const onRes = await client.setDangerouslySkipPermissions(true);
+    expect(onRes).toEqual({ skipPermissions: true, restarted: true });
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([["acp"], ["acp", "--dangerously-skip-permissions"]]);
+    expect(client.getDangerouslySkipPermissions()).toBe(true);
+    expect((await client.getStatus()).skipPermissions).toBe(true);
+
+    // Re-enabling while already enabled is a no-op (no extra spawn)
+    const noopRes = await client.setDangerouslySkipPermissions(true);
+    expect(noopRes).toEqual({ skipPermissions: true, restarted: false });
+    expect(harness.spawnCalls).toHaveLength(2);
+
+    // Next turn transparently calls session/load on the restarted subprocess
+    const turn = await client.sendMessage({ cascadeId: created.cascadeId, text: "Run command" });
+    expect(loadCalls).toBe(1);
+
+    // Busy-turn guard refuses to restart while prompt is active
+    await expect(client.setDangerouslySkipPermissions(false)).rejects.toMatchObject({
+      code: "busy",
+      status: 409,
+    });
+    expect(harness.spawnCalls).toHaveLength(2);
+
+    // Finish turn, then restore normal permissions cleanly
+    releasePrompt();
+    await turn.turnPromise;
+
+    const offRes = await client.setDangerouslySkipPermissions(false);
+    expect(offRes).toEqual({ skipPermissions: false, restarted: true });
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([
+      ["acp"],
+      ["acp", "--dangerously-skip-permissions"],
+      ["acp"],
+    ]);
+    expect(client.getDangerouslySkipPermissions()).toBe(false);
+    expect((await client.getStatus()).skipPermissions).toBe(false);
+
+    // Next message reloads again onto the restored normal subprocess
+    releasePrompt = "immediate";
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "After restore", waitForCompletion: true });
+    expect(loadCalls).toBe(2);
+
+    await client.close();
+
+    // Constructor option dangerouslySkipPermissions: true starts with flag directly
+    const optHarness = createMockAcpHarness({});
+    const optClient = createAcpClient({
+      agyBin: "/usr/local/bin/agy",
+      spawnFn: optHarness.spawnFn,
+      dangerouslySkipPermissions: true,
+    });
+    expect((await optClient.getStatus()).skipPermissions).toBe(true);
+    expect(optHarness.spawnCalls.map((c) => c.args)).toEqual([["acp", "--dangerously-skip-permissions"]]);
+    await optClient.close();
   });
 });

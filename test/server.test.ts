@@ -17,9 +17,19 @@ describe("opencode-agy-plugin server DTO sanitization", () => {
     expect(out.connected).toBe(true)
     expect(out.upstreamHealthy).toBe(true)
     expect(out.gatewayVersion).toBe("1.6.1")
+    expect(out.skipPermissions).toBe(false)
     expect(out.summary.totalActive).toBe(5)
     expect(out.summary.runningCount).toBe(1)
     expect(out.summary.actionCount).toBe(2)
+
+    const skipOut = sanitizeStatusForRpc({
+      status: "connected",
+      gateway: { name: "Antigravity ACP Server", version: "1.6.1" },
+      upstream: { isHealthy: true },
+      summary: { total: 1, running: 0, action: 0, error: 0, idle: 1 },
+      skipPermissions: true,
+    } as any)
+    expect(skipOut.skipPermissions).toBe(true)
   })
 
   test("sanitizeInteractionForRpc truncates oversized toolArguments and preserves options", () => {

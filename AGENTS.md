@@ -4,7 +4,7 @@
 - `src/acp/`: pure-ESM zero-dependency official `agy acp` stdio JSON-RPC client loadable directly by Node 20+ and Bun (no `Bun.*` APIs; zero undocumented RPCs or third-party gateway dependencies).
 - Server entrypoint `index.ts` → `src/index.ts` (`agy.tui.server`), RPC contract `src/rpc.ts` (`AgyRpc`, id `"agy"`), Solid-precompiled `tui.js` (`agy.tui`) built via `bun run tui` (never add `build`/`prepare`/`install`/`prepack` script names).
 - Keep `tui.js` free of `jsxDEV`/`jsx-runtime` and free of runtime `src/acp/` imports; pass explicit `{ location: context.location ?? context.data.location.default() }` on all TUI RPC calls.
-- Strict UI-only display/input boundary: never add client-side auto-approval, never bypass `agy` permissions, never expose raw non-session inference or external agent loops.
+- Strict UI-only display/input boundary: never add client-side auto-approval, keep default `agy acp` strictly interactive (official `--dangerously-skip-permissions` is strictly opt-in via explicit `/agy dangerously-skip-permissions` or plugin config `dangerouslySkipPermissions: true`), never expose raw non-session inference or external agent loops.
 - Do not commit secrets, tokens, credentials, logs, or local state.
 - Keep runtime state outside repo (`~/.config/opencode-agy-plugin/`, `~/.gemini/antigravity-cli/`).
 - Validate changes with `bun test`, `bun run typecheck`, and `bun run tui`.

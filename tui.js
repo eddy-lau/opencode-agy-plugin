@@ -213,6 +213,7 @@ var AgyRpc = {
           gatewayName: { type: "string" },
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
+          skipPermissions: { type: "boolean" },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" }
         },
@@ -456,8 +457,29 @@ var AgyRpc = {
           sessionID: { type: "string" },
           cascadeId: { type: "string" },
           title: { type: "string" },
-          mode: { type: "string" }
+          mode: { type: "string" },
+          skipPermissions: { type: "boolean" }
         },
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    skipPermissionsSet: {
+      input: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" }
+        },
+        required: ["enabled"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          skipPermissions: { type: "boolean" },
+          restarted: { type: "boolean" }
+        },
+        required: ["skipPermissions", "restarted"],
         additionalProperties: false
       },
       errors: CommonErrors
@@ -662,6 +684,7 @@ var AgyRpc = {
           gatewayName: { type: "string" },
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
+          skipPermissions: { type: "boolean" },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" }
         },
@@ -676,7 +699,8 @@ var AgyRpc = {
           sessionID: { type: "string" },
           cascadeId: { type: "string" },
           title: { type: "string" },
-          mode: { type: "string" }
+          mode: { type: "string" },
+          skipPermissions: { type: "boolean" }
         },
         additionalProperties: false
       }
@@ -737,6 +761,7 @@ function createTypedAgyRpc(client, getLocation) {
     slashCommandsList: (input = {}) => raw.slashCommandsList(input, opts()),
     sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
     sessionBindingGet: (input = {}) => raw.sessionBindingGet(input, opts()),
+    skipPermissionsSet: (input) => raw.skipPermissionsSet(input, opts()),
     trafficList: (input = {}) => raw.trafficList(input, opts()),
     trafficSubscribe: (input) => raw.trafficSubscribe(input, opts()),
     trafficUnsubscribe: (input) => raw.trafficUnsubscribe(input, opts()),
@@ -982,6 +1007,9 @@ var activeSubscribers = 0;
 var pollTimer = null;
 var unsubscribeStatusEvent = null;
 var inflight = false;
+function getSharedGatewayStatus() {
+  return sharedStatus();
+}
 function subscribeSharedGatewayStatus(context) {
   activeSubscribers += 1;
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
@@ -1064,22 +1092,35 @@ function AgyPromptFooterSlot(props) {
     refreshBinding(sid);
   });
   onMount2(() => {
+    const release = subscribeSharedGatewayStatus(context);
     const unsub = rpc.on("session.bound", (event) => {
       const here = context.location?.directory;
       if (here && event.location?.directory && event.location.directory !== here)
         return;
       const payload = event.data;
+      if (typeof payload.skipPermissions === "boolean") {
+        setBinding((prev) => prev ? {
+          ...prev,
+          skipPermissions: payload.skipPermissions
+        } : prev);
+      }
       const sid = props.sessionID;
       if (!payload.sessionID || !sid || payload.sessionID === sid) {
         refreshBinding(sid);
       }
     });
-    onCleanup2(unsub);
+    onCleanup2(() => {
+      release();
+      unsub();
+    });
   });
+  const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions);
   const label = () => {
     const cid = binding()?.cascadeId;
-    return cid ? `agy:${cid.slice(0, 8)}` : "agy";
+    const base = cid ? `agy:${cid.slice(0, 8)}` : "agy";
+    return skipPermissions() ? `${base} [skip-perms]` : base;
   };
+  const fg = () => skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted;
   return _$createComponent2(Show2, {
     get when() {
       return isAgyModel();
@@ -1091,7 +1132,7 @@ function AgyPromptFooterSlot(props) {
       _$setProp2(_el$, "onMouseDown", () => context.keymap.dispatch("agy.traffic"));
       _$setProp2(_el$2, "wrapMode", "none");
       _$insert2(_el$2, () => ` \xB7 ${label()}`);
-      _$effect2((_$p) => _$setProp2(_el$2, "fg", context.theme.text.muted, _$p));
+      _$effect2((_$p) => _$setProp2(_el$2, "fg", fg(), _$p));
       return _el$;
     }
   });
@@ -1115,6 +1156,12 @@ function AgySidebarSlot(props) {
       if (here && event.location?.directory && event.location.directory !== here)
         return;
       const payload = event.data;
+      if (typeof payload.skipPermissions === "boolean") {
+        setBinding((prev) => prev ? {
+          ...prev,
+          skipPermissions: payload.skipPermissions
+        } : prev);
+      }
       const sid = props.sessionID;
       if (!payload.sessionID || !sid || payload.sessionID === sid) {
         refreshBinding(sid);
@@ -1131,6 +1178,7 @@ function AgySidebarSlot(props) {
     refreshBinding(sid);
   });
   const isAgyActive = () => context.ui.model.current()?.providerID === "agy" || Boolean(binding()?.cascadeId);
+  const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions);
   const stateColor = () => {
     const st = sharedStatus();
     if (!st)
@@ -1162,11 +1210,34 @@ function AgySidebarSlot(props) {
       parts.push(`${st.summary.errorCount} err`);
     return `agy: ${parts.join(" \xB7 ")}`;
   };
+  const restorePermissions = async () => {
+    if (props.onRestorePermissions) {
+      props.onRestorePermissions();
+      return;
+    }
+    try {
+      const res = await rpc.skipPermissionsSet({
+        enabled: false
+      });
+      context.ui.toast.show({
+        title: "Antigravity",
+        message: res.restarted ? "Normal agy acp permissions restored" : "Already using normal interactive permissions",
+        variant: "info",
+        duration: 2800
+      });
+    } catch (err) {
+      context.ui.toast.show({
+        title: "Antigravity",
+        message: formatRpcError(err),
+        variant: "error"
+      });
+    }
+  };
   const copyAttachCmd = async () => {
     const cid = binding()?.cascadeId;
     if (!cid)
       return;
-    const cmd = `agy --resume ${cid}`;
+    const cmd = skipPermissions() ? `agy --dangerously-skip-permissions --resume ${cid}` : `agy --resume ${cid}`;
     const ok = await copyToClipboard(cmd);
     context.ui.toast.show({
       title: "Antigravity",
@@ -1200,16 +1271,29 @@ function AgySidebarSlot(props) {
     _$insert2(_el$5, label);
     _$insert2(_el$3, _$createComponent2(Show2, {
       get when() {
+        return skipPermissions();
+      },
+      get children() {
+        var _el$6 = _$createElement2("box"), _el$7 = _$createElement2("text");
+        _$insertNode2(_el$6, _el$7);
+        _$setProp2(_el$6, "onMouseDown", () => void restorePermissions());
+        _$insertNode2(_el$7, _$createTextNode2(`\u26A0 skip-perms (click to restore)`));
+        _$effect2((_$p) => _$setProp2(_el$7, "fg", context.theme.text.feedback.warning.base, _$p));
+        return _el$6;
+      }
+    }), null);
+    _$insert2(_el$3, _$createComponent2(Show2, {
+      get when() {
         return isAgyActive();
       },
       get fallback() {
         return (() => {
-          var _el$1 = _$createElement2("box"), _el$10 = _$createElement2("text");
-          _$insertNode2(_el$1, _el$10);
-          _$setProp2(_el$1, "onMouseDown", () => context.keymap.dispatch("agy.open"));
-          _$insertNode2(_el$10, _$createTextNode2(`/agy to attach`));
-          _$effect2((_$p) => _$setProp2(_el$10, "fg", context.theme.text.faint, _$p));
-          return _el$1;
+          var _el$12 = _$createElement2("box"), _el$13 = _$createElement2("text");
+          _$insertNode2(_el$12, _el$13);
+          _$setProp2(_el$12, "onMouseDown", () => context.keymap.dispatch("agy.open"));
+          _$insertNode2(_el$13, _$createTextNode2(`/agy to attach`));
+          _$effect2((_$p) => _$setProp2(_el$13, "fg", context.theme.text.faint, _$p));
+          return _el$12;
         })();
       },
       get children() {
@@ -1218,27 +1302,27 @@ function AgySidebarSlot(props) {
             return binding()?.cascadeId;
           },
           children: (cid) => (() => {
-            var _el$12 = _$createElement2("box"), _el$13 = _$createElement2("text");
-            _$insertNode2(_el$12, _el$13);
-            _$setProp2(_el$12, "onMouseDown", () => void copyAttachCmd());
-            _$insert2(_el$13, () => `session ${cid().slice(0, 8)} (click to copy)`);
-            _$effect2((_$p) => _$setProp2(_el$13, "fg", context.theme.text.muted, _$p));
-            return _el$12;
+            var _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
+            _$insertNode2(_el$15, _el$16);
+            _$setProp2(_el$15, "onMouseDown", () => void copyAttachCmd());
+            _$insert2(_el$16, () => `session ${cid().slice(0, 8)} (click to copy)`);
+            _$effect2((_$p) => _$setProp2(_el$16, "fg", context.theme.text.muted, _$p));
+            return _el$15;
           })()
         }), (() => {
-          var _el$6 = _$createElement2("box"), _el$7 = _$createElement2("text");
-          _$insertNode2(_el$6, _el$7);
-          _$setProp2(_el$6, "onMouseDown", () => context.keymap.dispatch("agy.mode"));
-          _$insert2(_el$7, () => `mode: ${activeMode()} (/agy-mode)`);
-          _$effect2((_$p) => _$setProp2(_el$7, "fg", activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
-          return _el$6;
+          var _el$9 = _$createElement2("box"), _el$0 = _$createElement2("text");
+          _$insertNode2(_el$9, _el$0);
+          _$setProp2(_el$9, "onMouseDown", () => context.keymap.dispatch("agy.mode"));
+          _$insert2(_el$0, () => `mode: ${activeMode()} (/agy-mode)`);
+          _$effect2((_$p) => _$setProp2(_el$0, "fg", activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
+          return _el$9;
         })(), (() => {
-          var _el$8 = _$createElement2("box"), _el$9 = _$createElement2("text");
-          _$insertNode2(_el$8, _el$9);
-          _$setProp2(_el$8, "onMouseDown", () => context.keymap.dispatch("agy.traffic"));
-          _$insertNode2(_el$9, _$createTextNode2(`open /agy-traffic`));
-          _$effect2((_$p) => _$setProp2(_el$9, "fg", context.theme.text.faint, _$p));
-          return _el$8;
+          var _el$1 = _$createElement2("box"), _el$10 = _$createElement2("text");
+          _$insertNode2(_el$1, _el$10);
+          _$setProp2(_el$1, "onMouseDown", () => context.keymap.dispatch("agy.traffic"));
+          _$insertNode2(_el$10, _$createTextNode2(`open /agy-traffic`));
+          _$effect2((_$p) => _$setProp2(_el$10, "fg", context.theme.text.faint, _$p));
+          return _el$1;
         })()];
       }
     }), null);
@@ -1265,13 +1349,14 @@ function AgyHomeFooterSlot() {
       tags.push(`${st.summary.runningCount} run`);
     if (st.summary.actionCount > 0)
       tags.push(`${st.summary.actionCount} act`);
-    return tags.length > 0 ? `agy:${tags.join("/")}` : `agy:${st.summary.totalActive}`;
+    const base = tags.length > 0 ? `agy:${tags.join("/")}` : `agy:${st.summary.totalActive}`;
+    return st.skipPermissions ? `${base} [skip-perms]` : base;
   };
   const fg = () => {
     const st = sharedStatus();
     if (!st || !st.connected)
       return context.theme.text.faint;
-    if (!st.upstreamHealthy)
+    if (!st.upstreamHealthy || st.skipPermissions)
       return context.theme.text.feedback.warning.base;
     if (st.summary.actionCount > 0)
       return context.theme.text.feedback.info.base;
@@ -1284,14 +1369,14 @@ function AgyHomeFooterSlot() {
       return summaryText();
     },
     get children() {
-      var _el$14 = _$createElement2("box"), _el$15 = _$createElement2("text");
-      _$insertNode2(_el$14, _el$15);
-      _$setProp2(_el$14, "flexShrink", 0);
-      _$setProp2(_el$14, "onMouseDown", () => context.keymap.dispatch("agy.open"));
-      _$setProp2(_el$15, "wrapMode", "none");
-      _$insert2(_el$15, () => ` \xB7 ${summaryText()}`);
-      _$effect2((_$p) => _$setProp2(_el$15, "fg", fg(), _$p));
-      return _el$14;
+      var _el$17 = _$createElement2("box"), _el$18 = _$createElement2("text");
+      _$insertNode2(_el$17, _el$18);
+      _$setProp2(_el$17, "flexShrink", 0);
+      _$setProp2(_el$17, "onMouseDown", () => context.keymap.dispatch("agy.open"));
+      _$setProp2(_el$18, "wrapMode", "none");
+      _$insert2(_el$18, () => ` \xB7 ${summaryText()}`);
+      _$effect2((_$p) => _$setProp2(_el$18, "fg", fg(), _$p));
+      return _el$17;
     }
   });
 }
@@ -2193,6 +2278,33 @@ var PICKER_NEW_VALUE = "__agy_new__";
 var TRAFFIC_PANEL_NAME = "agy.traffic";
 var APPROVAL_CUSTOM_VALUE = "__agy_custom__";
 var APPROVAL_SKIP_VALUE = "__agy_skip__";
+var SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"]);
+var SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"]);
+var SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"]);
+function parseAgyCommandArgs(rawArg) {
+  const tokens = (rawArg ?? "").trim().split(/\s+/).filter(Boolean);
+  const flagIdx = tokens.findIndex((t) => SKIP_PERMS_TOKENS.has(t.toLowerCase()));
+  if (flagIdx === -1) {
+    return {
+      rest: tokens.join(" ")
+    };
+  }
+  const remaining = [...tokens];
+  remaining.splice(flagIdx, 1);
+  let skipPermissions = true;
+  const modifier = remaining[flagIdx]?.toLowerCase();
+  if (modifier && SKIP_PERMS_OFF_TOKENS.has(modifier)) {
+    skipPermissions = false;
+    remaining.splice(flagIdx, 1);
+  } else if (modifier && SKIP_PERMS_ON_TOKENS.has(modifier)) {
+    skipPermissions = true;
+    remaining.splice(flagIdx, 1);
+  }
+  return {
+    skipPermissions,
+    rest: remaining.join(" ")
+  };
+}
 function statusTag(s) {
   switch (s.resolvedStatus) {
     case "ACTION":
@@ -2252,9 +2364,52 @@ var tui_default = Plugin.define({
         });
       }
     };
+    const setSkipPermissions = async (enabled) => {
+      try {
+        const res = await rpc.skipPermissionsSet({
+          enabled
+        });
+        if (res.skipPermissions) {
+          context.ui.toast.show({
+            title: "Antigravity (--dangerously-skip-permissions)",
+            message: res.restarted ? "agy acp restarted with --dangerously-skip-permissions (all prompts bypassed)" : "Already running with --dangerously-skip-permissions",
+            variant: "warning",
+            duration: 3800
+          });
+        } else {
+          context.ui.toast.show({
+            title: "Antigravity",
+            message: res.restarted ? "Normal agy acp permissions restored" : "Already using normal interactive permissions",
+            variant: "info",
+            duration: 2800
+          });
+        }
+        return true;
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return false;
+      }
+    };
     const openSessionPicker = async (rawArg) => {
-      const arg = (rawArg ?? "").trim();
+      const parsed = parseAgyCommandArgs(rawArg);
+      const arg = parsed.rest;
       const workspaceDir = resolveWorkspaceDir();
+      if (parsed.skipPermissions !== undefined) {
+        const ok = await setSkipPermissions(parsed.skipPermissions);
+        if (!ok)
+          return;
+        if (!arg) {
+          if (!parsed.skipPermissions)
+            return;
+          const inAgySession = Boolean(currentSessionID() && context.ui.model.current()?.providerID === "agy");
+          if (inAgySession)
+            return;
+        }
+      }
       if (arg.toLowerCase() === "new") {
         await openNativeSession();
         return;
@@ -2289,11 +2444,12 @@ var tui_default = Plugin.define({
           duration: 2500
         });
       }
+      const skipPermsActive = parsed.skipPermissions ?? Boolean(getSharedGatewayStatus()?.skipPermissions);
       const options = [{
         title: "+ New agy session",
         value: PICKER_NEW_VALUE,
         category: "Actions",
-        description: "Start a new native OpenCode session backed by agy/default"
+        description: skipPermsActive ? "Start a new native OpenCode session backed by agy/default (--dangerously-skip-permissions)" : "Start a new native OpenCode session backed by agy/default"
       }];
       const ordered = [...sessions].sort((a, b) => {
         const aLocal = (a.cwdMatchRank ?? 0) > 0 ? 1 : 0;
@@ -2315,7 +2471,7 @@ var tui_default = Plugin.define({
         });
       }
       const picked = await context.ui.dialog.select({
-        title: "Antigravity CLI (agy) Sessions",
+        title: skipPermsActive ? "Antigravity CLI (agy) Sessions [skip-perms]" : "Antigravity CLI (agy) Sessions",
         placeholder: "Filter sessions by title, repo, or ID\u2026",
         options
       });
@@ -2977,7 +3133,8 @@ var tui_default = Plugin.define({
       render: (input) => _$createComponent4(AgySidebarSlot, {
         get sessionID() {
           return input.sessionID;
-        }
+        },
+        onRestorePermissions: () => void setSkipPermissions(false)
       })
     });
     const unregisterFooter = context.ui.slot({
@@ -3024,7 +3181,7 @@ var tui_default = Plugin.define({
         id: "agy.open",
         title: "Antigravity: open agy session (native)",
         group: "Antigravity",
-        description: "Pick or create a live Antigravity CLI (agy acp) session in OpenCode's native UI",
+        description: "Pick or create a live agy acp session (/agy [new|<id>|dangerously-skip-permissions [off]])",
         palette: true,
         suggested: true,
         slash: {

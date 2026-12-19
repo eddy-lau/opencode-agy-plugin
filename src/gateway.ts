@@ -40,6 +40,7 @@ export function sanitizeStatusForRpc(st: GatewayStatus): RpcGatewayStatus {
       queuedCount: 0,
       totalActive: Number(summary.total || 0),
     },
+    skipPermissions: Boolean(st.skipPermissions),
     unifiedCursorCascadeId: st.unifiedCursorCascadeId ?? undefined,
   })
 }

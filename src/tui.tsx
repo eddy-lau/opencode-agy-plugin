@@ -2,7 +2,12 @@ import { Plugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createSignal } from "solid-js"
 import { formatRpcError, type RpcPendingInteraction, type RpcSessionSummary } from "./rpc.ts"
 import { AgyPendingActionSlot } from "./ui/PendingActionSlot.tsx"
-import { AgyHomeFooterSlot, AgyPromptFooterSlot, AgySidebarSlot } from "./ui/StatusSlots.tsx"
+import {
+  AgyHomeFooterSlot,
+  AgyPromptFooterSlot,
+  AgySidebarSlot,
+  getSharedGatewayStatus,
+} from "./ui/StatusSlots.tsx"
 import { TrafficPane, type TrafficPanePreset } from "./ui/TrafficPane.tsx"
 import {
   canonicalizeDir,
@@ -15,6 +20,34 @@ const PICKER_NEW_VALUE = "__agy_new__"
 const TRAFFIC_PANEL_NAME = "agy.traffic"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
 const APPROVAL_SKIP_VALUE = "__agy_skip__"
+const SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"])
+const SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"])
+const SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"])
+
+function parseAgyCommandArgs(rawArg?: string): {
+  skipPermissions?: boolean
+  rest: string
+} {
+  const tokens = (rawArg ?? "").trim().split(/\s+/).filter(Boolean)
+  const flagIdx = tokens.findIndex((t) => SKIP_PERMS_TOKENS.has(t.toLowerCase()))
+  if (flagIdx === -1) {
+    return { rest: tokens.join(" ") }
+  }
+  const remaining = [...tokens]
+  remaining.splice(flagIdx, 1)
+
+  let skipPermissions = true
+  const modifier = remaining[flagIdx]?.toLowerCase()
+  if (modifier && SKIP_PERMS_OFF_TOKENS.has(modifier)) {
+    skipPermissions = false
+    remaining.splice(flagIdx, 1)
+  } else if (modifier && SKIP_PERMS_ON_TOKENS.has(modifier)) {
+    skipPermissions = true
+    remaining.splice(flagIdx, 1)
+  }
+
+  return { skipPermissions, rest: remaining.join(" ") }
+}
 
 function statusTag(s: RpcSessionSummary): string {
   switch (s.resolvedStatus) {
@@ -35,9 +68,10 @@ function statusTag(s: RpcSessionSummary): string {
  * Strictly a UI frontend for display and explicit user input — all agent reasoning,
  * tool execution, approvals, and compaction stay inside Antigravity (`agy`).
  *
- * - `/agy [new|<id>]`: opens OpenCode's native `dialog.select` session picker and
- *   attaches/creates sessions directly inside OpenCode's 100% built-in session view
- *   backed by the `agy/*` provider.
+ * - `/agy [new|<id>|dangerously-skip-permissions [off]]`: opens OpenCode's native
+ *   `dialog.select` session picker (or restarts the single `agy acp` subprocess with/without
+ *   Google's official `--dangerously-skip-permissions` flag) and attaches/creates sessions
+ *   directly inside OpenCode's 100% built-in session view backed by the `agy/*` provider.
  * - `/agy-mode [default|accept-edits|auto|plan]`: opens a mode picker or switches
  *   official `agy acp` mode directly (synced 1-to-1 with `Shift+Tab` and `Ctrl+T`).
  * - `/agy-approve`: opens a modal to explicitly answer a pending `agy` approval or question.
@@ -98,9 +132,55 @@ export default Plugin.define({
       }
     }
 
+    const setSkipPermissions = async (enabled: boolean): Promise<boolean> => {
+      try {
+        const res = await rpc.skipPermissionsSet({ enabled })
+        if (res.skipPermissions) {
+          context.ui.toast.show({
+            title: "Antigravity (--dangerously-skip-permissions)",
+            message: res.restarted
+              ? "agy acp restarted with --dangerously-skip-permissions (all prompts bypassed)"
+              : "Already running with --dangerously-skip-permissions",
+            variant: "warning",
+            duration: 3800,
+          })
+        } else {
+          context.ui.toast.show({
+            title: "Antigravity",
+            message: res.restarted
+              ? "Normal agy acp permissions restored"
+              : "Already using normal interactive permissions",
+            variant: "info",
+            duration: 2800,
+          })
+        }
+        return true
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return false
+      }
+    }
+
     const openSessionPicker = async (rawArg?: string) => {
-      const arg = (rawArg ?? "").trim()
+      const parsed = parseAgyCommandArgs(rawArg)
+      const arg = parsed.rest
       const workspaceDir = resolveWorkspaceDir()
+
+      if (parsed.skipPermissions !== undefined) {
+        const ok = await setSkipPermissions(parsed.skipPermissions)
+        if (!ok) return
+        if (!arg) {
+          if (!parsed.skipPermissions) return
+          const inAgySession = Boolean(
+            currentSessionID() && context.ui.model.current()?.providerID === "agy",
+          )
+          if (inAgySession) return
+        }
+      }
 
       if (arg.toLowerCase() === "new") {
         await openNativeSession()
@@ -140,6 +220,7 @@ export default Plugin.define({
         })
       }
 
+      const skipPermsActive = parsed.skipPermissions ?? Boolean(getSharedGatewayStatus()?.skipPermissions)
       const options: Array<{
         title: string
         value: string
@@ -151,7 +232,9 @@ export default Plugin.define({
           title: "+ New agy session",
           value: PICKER_NEW_VALUE,
           category: "Actions",
-          description: "Start a new native OpenCode session backed by agy/default",
+          description: skipPermsActive
+            ? "Start a new native OpenCode session backed by agy/default (--dangerously-skip-permissions)"
+            : "Start a new native OpenCode session backed by agy/default",
         },
       ]
 
@@ -179,7 +262,9 @@ export default Plugin.define({
       }
 
       const picked = await context.ui.dialog.select<string>({
-        title: "Antigravity CLI (agy) Sessions",
+        title: skipPermsActive
+          ? "Antigravity CLI (agy) Sessions [skip-perms]"
+          : "Antigravity CLI (agy) Sessions",
         placeholder: "Filter sessions by title, repo, or ID…",
         options,
       })
@@ -869,7 +954,12 @@ export default Plugin.define({
 
     const unregisterSidebar = context.ui.slot({
       append: "sidebar.content",
-      render: (input) => <AgySidebarSlot sessionID={input.sessionID} />,
+      render: (input) => (
+        <AgySidebarSlot
+          sessionID={input.sessionID}
+          onRestorePermissions={() => void setSkipPermissions(false)}
+        />
+      ),
     })
 
     const unregisterFooter = context.ui.slot({
@@ -930,7 +1020,8 @@ export default Plugin.define({
           id: "agy.open",
           title: "Antigravity: open agy session (native)",
           group: "Antigravity",
-          description: "Pick or create a live Antigravity CLI (agy acp) session in OpenCode's native UI",
+          description:
+            "Pick or create a live agy acp session (/agy [new|<id>|dangerously-skip-permissions [off]])",
           palette: true,
           suggested: true,
           slash: { name: "agy", arguments: true },

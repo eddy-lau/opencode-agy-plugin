@@ -242,6 +242,7 @@ export default Plugin.define({
         : undefined
     const configuredSandbox = Boolean(ctx.options?.sandbox)
     const configuredProcessPerSession = Boolean(ctx.options?.processPerSession)
+    const configuredDangerouslySkipPermissions = ctx.options?.dangerouslySkipPermissions === true
     const configuredSessionMapPath =
       typeof ctx.options?.sessionMapPath === "string" && ctx.options.sessionMapPath.trim()
         ? ctx.options.sessionMapPath.trim()
@@ -306,6 +307,7 @@ export default Plugin.define({
       cwd: defaultDir,
       sandbox: configuredSandbox,
       processPerSession: configuredProcessPerSession,
+      dangerouslySkipPermissions: configuredDangerouslySkipPermissions,
       traffic,
     })
 
@@ -315,7 +317,9 @@ export default Plugin.define({
     }
 
     function getSessionBindingState(sessionID?: string): RpcSessionBindingState {
-      const out: RpcSessionBindingState = {}
+      const out: RpcSessionBindingState = {
+        skipPermissions: client.getDangerouslySkipPermissions(),
+      }
       if (!sessionID) return out
       out.sessionID = sessionID
       const binding = sessionMap.getBySession(sessionID)
@@ -1038,6 +1042,26 @@ export default Plugin.define({
         async sessionBindingGet(input) {
           const req = (input || {}) as { sessionID?: string }
           return getSessionBindingState(req.sessionID)
+        },
+
+        async skipPermissionsSet(input, rpcCtx) {
+          const req = input as { enabled: boolean }
+          try {
+            const res = await client.setDangerouslySkipPermissions(Boolean(req.enabled))
+            const st = await client.getStatus().then(sanitizeStatusForRpc).catch(() => null)
+            if (st) {
+              void registration?.events
+                .emit("gateway.status", st as unknown as Record<string, unknown>)
+                .catch(() => {})
+            }
+            void registration?.events
+              .emit("session.bound", { skipPermissions: res.skipPermissions } as Record<string, unknown>)
+              .catch(() => {})
+            return res
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
         },
 
         async modesList(input, rpcCtx) {

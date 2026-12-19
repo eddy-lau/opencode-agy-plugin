@@ -20,6 +20,7 @@ export interface RpcGatewayStatus {
   gatewayName?: string
   upstreamHealthy: boolean
   summary: RpcStatusSummary
+  skipPermissions?: boolean
   unifiedCursorCascadeId?: string
   error?: string
 }
@@ -134,6 +135,7 @@ export interface RpcSessionBindingState {
   cascadeId?: string
   title?: string
   mode?: string
+  skipPermissions?: boolean
 }
 
 export interface RpcQuestionResponseInput {
@@ -418,6 +420,7 @@ export const AgyRpc = {
           gatewayName: { type: "string" },
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
+          skipPermissions: { type: "boolean" },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" },
         },
@@ -662,7 +665,28 @@ export const AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          skipPermissions: { type: "boolean" },
         },
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    skipPermissionsSet: {
+      input: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+        },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          skipPermissions: { type: "boolean" },
+          restarted: { type: "boolean" },
+        },
+        required: ["skipPermissions", "restarted"],
         additionalProperties: false,
       },
       errors: CommonErrors,
@@ -867,6 +891,7 @@ export const AgyRpc = {
           gatewayName: { type: "string" },
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
+          skipPermissions: { type: "boolean" },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" },
         },
@@ -882,6 +907,7 @@ export const AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          skipPermissions: { type: "boolean" },
         },
         additionalProperties: false,
       },
