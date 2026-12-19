@@ -1,16 +1,39 @@
 {
-  "name": "mgy-toolkit",
+  "name": "opencode-agy-plugin",
   "version": "0.1.0",
   "private": true,
-  "description": "CLI and OpenCode TUI integrations for Multigravity (mgy) / Antigravity CLI sessions",
+  "type": "module",
+  "description": "OpenCode V2 plugin for Antigravity CLI (agy) over official Agent Client Protocol (agy acp)",
   "license": "MIT",
-  "workspaces": [
-    "packages/*"
-  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./tui.js",
+    "./rpc": "./src/rpc.ts",
+    "./acp": {
+      "import": "./src/acp/index.js",
+      "types": "./src/acp/index.d.ts"
+    }
+  },
   "scripts": {
-    "mgy-cli": "node packages/mgy-cli/bin/mgy-cli",
-    "test": "bun test",
-    "check:cli": "node --check packages/mgy-cli/bin/mgy-cli",
-    "build:tui": "bun run --cwd packages/opencode-mgy-tui tui"
+    "tui": "bun build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.3.2"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.6.6",
+    "@opentui/solid": ">=0.6.6",
+    "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "3.0.8",
+    "@opencode/theme": "2.3.2",
+    "@opentui/core": "^0.8.4",
+    "@opentui/solid": "^0.8.4",
+    "@types/bun": "^1.4.3",
+    "solid-js": "^1.9.15",
+    "typescript": "^5.6.0"
   }
 }

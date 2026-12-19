@@ -1,0 +1,701 @@
+import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  buildAcpSpawnArgs,
+  canonicalizePromptSlash,
+  classifyAcpError,
+  createAcpClient,
+  createCascadeWatcher,
+  createGatewayClient,
+  cwdMatchRank,
+  cwdMatches,
+  interactionDedupKey,
+  mergeIncrementalMessages,
+  normalizeMessagesPayload,
+  normalizeModelsPayload,
+  parseAgyModelsOutput,
+  redactText,
+  resolveAgyBin,
+  resolveCanonicalModel,
+  toWorkspaceUri,
+} from "../src/acp/index.js";
+
+/**
+ * In-memory mock child_process for testing AcpTransport & createAcpClient
+ * without spawning any real external process.
+ */
+function createMockAcpHarness(handlers = {}) {
+  const sentToServer = [];
+  const wireEvents = [];
+  const spawnCalls = [];
+  let activeProc = null;
+
+  function makeFakeChild() {
+    const proc = new EventEmitter();
+    proc.pid = 4242;
+    proc.killed = false;
+    proc.stdout = new EventEmitter();
+    proc.stdout.setEncoding = () => {};
+    proc.stderr = new EventEmitter();
+    proc.stderr.setEncoding = () => {};
+    proc.stdin = new EventEmitter();
+    proc.stdin.destroyed = false;
+    proc.stdin.writable = true;
+
+    let inBuf = "";
+    proc.stdin.write = (chunk) => {
+      inBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      let idx;
+      while ((idx = inBuf.indexOf("\n")) >= 0) {
+        const line = inBuf.slice(0, idx).trim();
+        inBuf = inBuf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        sentToServer.push(msg);
+        queueMicrotask(() => handleClientFrame(proc, msg));
+      }
+      return true;
+    };
+    proc.stdin.end = () => {
+      proc.stdin.writable = false;
+    };
+    proc.kill = (sig) => {
+      if (proc.killed) return true;
+      proc.killed = true;
+      queueMicrotask(() => proc.emit("exit", 0, sig || "SIGTERM"));
+      return true;
+    };
+    return proc;
+  }
+
+  function pushToClient(proc, obj) {
+    proc.stdout.emit("data", `${JSON.stringify(obj)}\n`);
+  }
+
+  async function handleClientFrame(proc, msg) {
+    if (msg.id !== undefined && msg.method) {
+      if (msg.method === "initialize") {
+        const res = handlers.initialize
+          ? await handlers.initialize(msg.params, { push: (o) => pushToClient(proc, o) })
+          : {
+              protocolVersion: 1,
+              agentInfo: { name: "Antigravity ACP Server", version: "1.6.1" },
+              agentCapabilities: { loadSession: true },
+              authMethods: [{ id: "oauth-personal", name: "Continue with Google" }],
+            };
+        pushToClient(proc, { jsonrpc: "2.0", id: msg.id, result: res });
+        return;
+      }
+
+      const fn = handlers[msg.method];
+      if (!fn) {
+        pushToClient(proc, {
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32601, message: `Unhandled mock method: ${msg.method}` },
+        });
+        return;
+      }
+
+      try {
+        const result = await fn(msg.params, { push: (o) => pushToClient(proc, o), proc });
+        if (result && result.__rpcError) {
+          pushToClient(proc, { jsonrpc: "2.0", id: msg.id, error: result.__rpcError });
+        } else {
+          pushToClient(proc, { jsonrpc: "2.0", id: msg.id, result: result ?? {} });
+        }
+      } catch (err) {
+        pushToClient(proc, {
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32603, message: err?.message || String(err) },
+        });
+      }
+      return;
+    }
+
+    // Response from client to server->client request (e.g. session/request_permission)
+    if (msg.id !== undefined && !msg.method) {
+      handlers.onClientResponse?.(msg, { push: (o) => pushToClient(proc, o) });
+      return;
+    }
+
+    // Notification from client (e.g. session/cancel)
+    if (msg.method) {
+      handlers[msg.method]?.(msg.params, { push: (o) => pushToClient(proc, o) });
+    }
+  }
+
+  const spawnFn = (command, args, opts) => {
+    spawnCalls.push({ command, args, opts });
+    activeProc = makeFakeChild();
+    return activeProc;
+  };
+
+  return {
+    spawnFn,
+    sentToServer,
+    wireEvents,
+    spawnCalls,
+    push: (obj) => activeProc && pushToClient(activeProc, obj),
+    crash: (code = 1) => activeProc?.emit("exit", code, null),
+  };
+}
+
+describe("url, agy binary resolution & workspace helpers", () => {
+  test("resolveAgyBin prioritizes explicit > AGY_BIN > PATH > ~/.local/bin/agy", () => {
+    expect(resolveAgyBin("/custom/agy", { AGY_BIN: "/env/agy" })).toBe("/custom/agy");
+    expect(resolveAgyBin(undefined, { AGY_BIN: "/env/agy" })).toBe("/env/agy");
+
+    const foundOnPath = resolveAgyBin(
+      undefined,
+      { PATH: "/usr/bin:/opt/bin" },
+      {
+        existsSync: (p) => p === "/opt/bin/agy",
+        homedir: () => "/Users/tester",
+      }
+    );
+    expect(foundOnPath).toBe("/opt/bin/agy");
+
+    const foundInLocal = resolveAgyBin(
+      undefined,
+      { PATH: "/usr/bin" },
+      {
+        existsSync: (p) => p === "/Users/tester/.local/bin/agy",
+        homedir: () => "/Users/tester",
+      }
+    );
+    expect(foundInLocal).toBe("/Users/tester/.local/bin/agy");
+  });
+
+  test("redactText strips tokens, bearer headers, and API keys", () => {
+    const out = redactText("Error: Bearer abcdef1234567890 AIzaSyD12345678901234567890 https://x.dev?token=secret99");
+    expect(out).not.toContain("abcdef1234567890");
+    expect(out).not.toContain("AIzaSyD");
+    expect(out).not.toContain("secret99");
+    expect(out).toContain("token=REDACTED");
+  });
+
+  test("buildAcpSpawnArgs supports official flags and never skips permissions", () => {
+    const args = buildAcpSpawnArgs({
+      processPerSession: true,
+      sandbox: true,
+      addDirs: ["/tmp/a", "/tmp/b"],
+      agent: "coding",
+      disableTelemetry: true,
+    });
+    expect(args).toEqual([
+      "acp",
+      "--process-per-session",
+      "--sandbox",
+      "--add-dir",
+      "/tmp/a",
+      "--add-dir",
+      "/tmp/b",
+      "--agent",
+      "coding",
+      "--disable-telemetry",
+    ]);
+    expect(args).not.toContain("--dangerously-skip-permissions");
+  });
+
+  test("bidirectional cwdMatches with realpath canonicalization", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cwd-test-"));
+    const child = path.join(base, "packages", "sub");
+    const link = path.join(base, "symlink-sub");
+    fs.mkdirSync(child, { recursive: true });
+    fs.symlinkSync(child, link);
+    try {
+      const realBase = fs.realpathSync(base);
+      const realChild = fs.realpathSync(child);
+      expect(toWorkspaceUri(link)).toBe(`file://${encodeURI(realChild)}`);
+      expect(toWorkspaceUri(link).endsWith("/")).toBe(false);
+
+      expect(cwdMatchRank([realChild], link)).toBe(3);
+      expect(cwdMatchRank([realChild], realBase)).toBe(2);
+      expect(cwdMatchRank([realBase], realChild)).toBe(1);
+      expect(cwdMatchRank(["/nonexistent-other-dir"], realChild)).toBe(0);
+
+      expect(cwdMatches({ paths: [realBase] }, realChild)).toBe(true);
+      expect(cwdMatches({ paths: [realChild] }, realBase)).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("models, slash commands & normalization", () => {
+  test("parseAgyModelsOutput parses piped tab output and TTY spinner output cleanly", () => {
+    const piped = [
+      "Fetching available models...",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+      "MODEL_PLACEHOLDER_M99\tShould Be Ignored",
+    ].join("\n");
+    const parsed = parseAgyModelsOutput(piped);
+    expect(parsed.map((m) => m.id)).toEqual(["gemini-4-neon-high", "claude-opus-5-5-high"]);
+    expect(parsed[0].provider).toBe("google");
+    expect(parsed[1].provider).toBe("anthropic");
+    expect(parsed[0].thinking).toBe(true);
+
+    const tty = "\r⠋ Fetching available models...\rgemini-4-hydrogen-low         Gemini Hydrogen (Low)\n";
+    expect(parseAgyModelsOutput(tty).map((m) => [m.id, m.name])).toEqual([
+      ["gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"],
+    ]);
+  });
+
+  test("normalizeModelsPayload strips accountEmail and resolveCanonicalModel rejects placeholders", () => {
+    const payload = normalizeModelsPayload({
+      accountEmail: "secret@example.com",
+      desktopActiveModel: "gemini-4-neon-high",
+      models: [
+        { id: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+        { id: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+      ],
+    });
+    expect("accountEmail" in payload).toBe(false);
+    expect(resolveCanonicalModel("opus", payload.models).id).toBe("claude-opus-5-5-high");
+    expect(() => resolveCanonicalModel("MODEL_PLACEHOLDER_M532", payload.models)).toThrow(/canonical model slug/i);
+  });
+
+  test("canonicalizePromptSlash preserves canonical mixed-case slash command name", () => {
+    const map = new Map([["mycustomcmd", { name: "MyCustomCmd", title: "/MyCustomCmd", description: "", kind: "skill" }]]);
+    const built = canonicalizePromptSlash("/mycustomcmd build thing", map);
+    expect(built.isSlash).toBe(true);
+    expect(built.text).toBe("/MyCustomCmd build thing");
+  });
+
+  test("normalizeMessagesPayload & mergeIncrementalMessages preserve markdown and dedup keys", () => {
+    const norm = normalizeMessagesPayload({
+      cascadeId: "cid-1",
+      status: "IDLE",
+      messages: [
+        { id: "m1", type: "user", text: "Check [foo](file:///tmp/foo.ts)" },
+        { id: "m2", type: "agent", text: "See `code`" },
+      ],
+      pendingInteraction: {
+        type: "run_command",
+        stepIndex: 9,
+        substepIndex: 2,
+        title: "Run tests",
+        options: [],
+      },
+    });
+    expect(norm.resolvedStatus).toBe("ACTION");
+    expect(norm.messages[0].text).toBe("Check [foo](file:///tmp/foo.ts)");
+    expect(norm.pendingInteraction.key).toBe("run_command:9:2:cid-1");
+    expect(interactionDedupKey({ type: "run_command", stepIndex: 9, substepIndex: 3, trajectoryId: "cid-1" })).not.toBe(
+      norm.pendingInteraction.key
+    );
+
+    const merged = mergeIncrementalMessages(norm.messages, [
+      { id: "m2", type: "agent", text: "See `code` updated" },
+      { id: "m3", type: "tools", text: "ran 1 tool" },
+    ]);
+    expect(merged.map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
+    expect(merged[1].text).toBe("See `code` updated");
+  });
+
+  test("classifyAcpError maps -32000 auth_required and -32002 not_found", () => {
+    expect(classifyAcpError({ code: -32000, message: "Authentication required" })).toMatchObject({
+      code: "auth_required",
+      status: 401,
+    });
+    expect(classifyAcpError({ code: -32002, message: "Session not found: abc" })).toMatchObject({
+      code: "not_found",
+      status: 404,
+    });
+  });
+});
+
+describe("official agy acp client & push watcher", () => {
+  test("getStatus, listSessions, session/load replay, and models", async () => {
+    const harness = createMockAcpHarness({
+      "session/list": async () => ({
+        sessions: [
+          {
+            sessionId: "sess-1111-aaaa",
+            cwd: "/tmp/repo-a",
+            title: "Existing CLI session",
+            updatedAt: "2026-12-19T10:00:00Z",
+          },
+        ],
+      }),
+      "session/load": async (params, { push }) => {
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [
+                { name: "plan", description: "Enter plan mode" },
+                { name: "compact", description: "Compact context" },
+              ],
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: "Inspect package.json" },
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "Reading the file first." },
+              messageId: "th-1",
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-1",
+              name: "read_file",
+              kind: "read",
+              status: "completed",
+              title: "Read package.json",
+              locations: [{ path: "/tmp/repo-a/package.json", line: 1 }],
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "plan",
+              entries: [
+                { content: "Read manifest", status: "completed" },
+                { content: "Summarize", status: "in_progress" },
+              ],
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Package name is `opencode-agy-plugin`." },
+              messageId: "ag-1",
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "usage_update",
+              used: 18000,
+              size: 1048576,
+              _meta: {
+                antigravity: {
+                  turnUsage: {
+                    inputTokens: 17500,
+                    outputTokens: 500,
+                    cachedReadTokens: 12000,
+                    thoughtTokens: 80,
+                  },
+                },
+              },
+            },
+          },
+        });
+        return {
+          sessionId: params.sessionId,
+          models: {
+            currentModelId: "gemini-4-neon-high",
+            availableModels: [
+              { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+              { modelId: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+            ],
+          },
+          modes: {
+            currentModeId: "default",
+            availableModes: [{ id: "default", name: "Default", description: "Ask before edits" }],
+          },
+          _meta: { antigravity: { tier: { name: "Google AI Ultra" } } },
+        };
+      },
+    });
+
+    const client = createAcpClient({
+      agyBin: "/usr/local/bin/agy",
+      spawnFn: harness.spawnFn,
+      onWireEvent: (e) => harness.wireEvents.push(e),
+    });
+
+    const status = await client.getStatus();
+    expect(status.transport).toBe("acp");
+    expect(status.upstream.isHealthy).toBe(true);
+    expect(status.gateway.name).toBe("Antigravity ACP Server");
+    expect(harness.spawnCalls[0].args).toEqual(["acp"]);
+
+    const sessions = await client.listSessions();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].cascadeId).toBe("sess-1111-aaaa");
+    expect(sessions[0].paths).toEqual(["/tmp/repo-a"]);
+
+    const snap = await client.getMessages("sess-1111-aaaa");
+    expect(snap.messages.map((m) => m.type)).toEqual(["user", "thinking", "tools", "step_plan", "agent"]);
+    expect(snap.messages[2].toolDetails[0]).toMatchObject({
+      name: "read_file",
+      kind: "read",
+      status: "completed",
+      fileName: "package.json",
+    });
+    expect(snap.activePlan).toEqual({
+      items: [
+        { text: "Read manifest", status: "done" },
+        { text: "Summarize", status: "in_progress" },
+      ],
+      doneCount: 1,
+      totalCount: 2,
+    });
+    expect(snap.contextMeter).toMatchObject({
+      usedTokens: 18000,
+      maxTokens: 1048576,
+      inputTokens: 17500,
+      outputTokens: 500,
+      cacheReadTokens: 12000,
+      thinkingTokens: 80,
+    });
+
+    const models = await client.getModels();
+    expect(models.desktopActiveModel).toBe("gemini-4-neon-high");
+    expect(models.models.map((m) => m.id)).toEqual(["gemini-4-neon-high", "claude-opus-5-5-high"]);
+
+    const cmds = await client.getSlashCommands();
+    expect(cmds.map((c) => c.name)).toEqual(["plan", "compact"]);
+    expect(harness.wireEvents.some((e) => e.kind === "acp.request" && e.method === "session/load")).toBe(true);
+
+    await client.close();
+  });
+
+  test("createSession, interactive session/request_permission allow/cancel, stopCascade, and watcher push", async () => {
+    const clientReplies = [];
+    let cancelReceived = 0;
+    let resolveTurn = null;
+    let setModelCalls = 0;
+
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-live-2222",
+        models: {
+          currentModelId: "gemini-4-neon-high",
+          availableModels: [{ modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" }],
+        },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/set_model": async () => {
+        setModelCalls += 1;
+        return {};
+      },
+      "session/prompt": async (params, { push }) => {
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-run-1",
+              name: "run_command",
+              kind: "execute",
+              status: "pending",
+              title: "echo hi",
+              rawInput: { CommandLine: "echo hi" },
+            },
+          },
+        });
+        // Server sends permission request with string JSON-RPC id
+        push({
+          jsonrpc: "2.0",
+          id: "perm-1",
+          method: "session/request_permission",
+          params: {
+            sessionId: params.sessionId,
+            toolCall: {
+              toolCallId: "tc-run-1",
+              name: "run_command",
+              kind: "execute",
+              title: "echo hi",
+              rawInput: { CommandLine: "echo hi" },
+            },
+            options: [
+              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          },
+        });
+
+        return new Promise((resolve) => {
+          resolveTurn = (outcome) => {
+            push({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "tc-run-1",
+                  status: outcome === "allow" ? "completed" : "failed",
+                },
+              },
+            });
+            push({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: params.sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Done!" },
+                  messageId: "m-final",
+                },
+              },
+            });
+            resolve({ stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } });
+          };
+        });
+      },
+      "session/cancel": () => {
+        cancelReceived += 1;
+        resolveTurn?.("cancelled");
+      },
+      onClientResponse(msg) {
+        clientReplies.push(msg);
+        if (msg.id === "perm-1") {
+          const opt = msg.result?.outcome?.optionId || "cancelled";
+          resolveTurn?.(opt);
+        }
+      },
+    });
+
+    const client = createGatewayClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+
+    // Creating without explicit model must NOT call session/set_model
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "Run echo hi" });
+    expect(created.cascadeId).toBe("sess-live-2222");
+    expect(setModelCalls).toBe(0);
+
+    const updates = [];
+    const watcher = createCascadeWatcher(client, created.cascadeId, {
+      onUpdate: (snap) => updates.push(snap),
+    });
+    watcher.start();
+
+    // Wait briefly for mock session/request_permission to arrive
+    await new Promise((r) => setTimeout(r, 25));
+
+    const actionSnap = updates.find((s) => s.pendingInteraction);
+    expect(actionSnap).toBeDefined();
+    expect(actionSnap.resolvedStatus).toBe("ACTION");
+    expect(actionSnap.pendingInteraction.type).toBe("run_command");
+    expect(actionSnap.pendingInteraction.target).toBe("echo hi");
+    expect(actionSnap.pendingInteraction.options.map((o) => o.id)).toEqual(["allow", "deny"]);
+
+    // Submit interactive approval -> replies with exact string JSON-RPC id
+    await client.submitInteraction({
+      cascadeId: created.cascadeId,
+      interaction: actionSnap.pendingInteraction,
+      optionId: "allow",
+      allow: true,
+    });
+
+    await created.turnPromise;
+    expect(clientReplies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "perm-1",
+        result: { outcome: { outcome: "selected", optionId: "allow" } },
+      },
+    ]);
+
+    const finalSnap = watcher.getSnapshot();
+    expect(finalSnap.isBusy).toBe(false);
+    expect(finalSnap.resolvedStatus).toBe("IDLE");
+    expect(finalSnap.messages.some((m) => m.type === "agent" && m.text === "Done!")).toBe(true);
+
+    // Stop sends session/cancel cleanly
+    await client.stopCascade(created.cascadeId);
+    expect(cancelReceived).toBe(1);
+
+    watcher.stop();
+    await client.close();
+  });
+
+  test("deleteSession validates IDs, calls agy conversations clean --yes, and notifies watchers", async () => {
+    const execCalls = [];
+    const harness = createMockAcpHarness({
+      "session/close": async () => ({}),
+    });
+
+    const client = createAcpClient({
+      agyBin: "/opt/bin/agy",
+      spawnFn: harness.spawnFn,
+      execFileFn: async (file, args) => {
+        execCalls.push({ file, args });
+        return { stdout: "Deleted 1 conversation(s)", stderr: "" };
+      },
+    });
+
+    // Rejects unsafe/flag-like IDs
+    await expect(client.deleteSession("--older-than=1d")).rejects.toMatchObject({ code: "invalid_params" });
+    await expect(client.deleteSession("../evil")).rejects.toMatchObject({ code: "invalid_params" });
+
+    const deleted = [];
+    const watcher = createCascadeWatcher(client, "sess-delete-3333", {
+      onDeleted: (info) => deleted.push(info),
+    });
+    watcher.start();
+
+    const res = await client.deleteSession("sess-delete-3333");
+    expect(res).toEqual({ cascadeId: "sess-delete-3333", deleted: true });
+    expect(execCalls).toEqual([
+      { file: "/opt/bin/agy", args: ["conversations", "clean", "--yes", "sess-delete-3333"] },
+    ]);
+    expect(deleted).toHaveLength(1);
+    expect(watcher.isStopped()).toBe(true);
+
+    await client.close();
+  });
+
+  test("surfaces typed auth_required (-32000) and not_found (-32002) errors", async () => {
+    const harness = createMockAcpHarness({
+      "session/list": async () => ({ __rpcError: { code: -32000, message: "Authentication required" } }),
+      "session/load": async () => ({ __rpcError: { code: -32002, message: "Session not found: missing-id" } }),
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    await expect(client.listSessions()).rejects.toMatchObject({ code: "auth_required", status: 401 });
+    await expect(client.getMessages("missing-id")).rejects.toMatchObject({ code: "not_found", status: 404 });
+
+    await client.close();
+  });
+});

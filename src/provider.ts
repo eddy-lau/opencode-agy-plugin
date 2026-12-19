@@ -1,0 +1,1774 @@
+import type {
+  JSONValue,
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  LanguageModelV3Content,
+  LanguageModelV3FinishReason,
+  LanguageModelV3GenerateResult,
+  LanguageModelV3Prompt,
+  LanguageModelV3StreamPart,
+  LanguageModelV3StreamResult,
+  LanguageModelV3Usage,
+} from "@ai-sdk/provider"
+import {
+  canonicalizePath,
+  createCascadeWatcher,
+  fileUriToPath,
+  isActionableInteraction,
+  type CascadeMessage,
+  type CascadeWatcher,
+  type GatewayClient,
+  type MessagesPayload,
+  type PendingInteraction,
+} from "./acp/index.js"
+import type { HandleAgyInteractionResult, HandleAgyProceedResult } from "./interactions.ts"
+import type { SessionMap } from "./session-map.ts"
+import type { TrafficStore } from "./traffic.ts"
+
+export const AGY_PROVIDER_ID = "agy"
+export const AGY_AISDK_PACKAGE_NAME = "opencode-agy-plugin"
+export const AGY_AISDK_PACKAGE = `aisdk:${AGY_AISDK_PACKAGE_NAME}`
+export const AGY_DEFAULT_MODEL_ID = "default"
+
+export interface AgyToolDetailLike {
+  name?: string
+  summary?: string
+  status?: string
+  duration?: number
+  stepIndex?: number
+  kind?: string
+  prefix?: string
+  fileUri?: string
+  fileName?: string
+  startLine?: number
+  endLine?: number
+}
+
+export interface AgyProviderInteractionArgs {
+  sessionID: string
+  cascadeId: string
+  trajectoryId: string
+  interaction: PendingInteraction
+  signal: AbortSignal
+}
+
+export interface AgyProviderProceedArgs {
+  sessionID: string
+  cascadeId: string
+  proceedArtifactUri: string
+  model?: string
+  signal: AbortSignal
+}
+
+export interface AgyProviderSdkOptions {
+  client: GatewayClient
+  sessionMap: SessionMap
+  workspaceDir: string
+  handleInteraction?: (args: AgyProviderInteractionArgs) => Promise<HandleAgyInteractionResult>
+  handleProceed?: (args: AgyProviderProceedArgs) => Promise<HandleAgyProceedResult>
+  onSessionBound?: (info: { sessionID: string; cascadeId: string; trajectoryId: string }) => void
+  onTitleDiscovered?: (info: { sessionID: string; cascadeId: string; title: string }) => void
+  onContextMeterObserved?: (info: {
+    modelId: string
+    maxTokens: number
+    usedTokens?: number
+    cascadeId: string
+    sessionID?: string
+  }) => void
+  onInteractionPending?: (info: {
+    sessionID: string
+    cascadeId: string
+    interaction?: PendingInteraction
+    proceedArtifactUri?: string
+  }) => void
+  onInteractionCleared?: (info: {
+    sessionID: string
+    cascadeId: string
+    previousKey?: string
+  }) => void
+  /** Returns true when `sessionID` is an OpenCode child/subagent session (`parentID` set). */
+  isSubagentSession?: (sessionID: string) => Promise<boolean>
+  createWatcherFn?: typeof createCascadeWatcher
+  activePollMs?: number
+  idlePollMs?: number
+  settleMs?: number
+  emptySettleMs?: number
+  startTimeoutMs?: number
+  preferWs?: boolean
+  traffic?: TrafficStore
+  log?: (message: string) => void
+}
+
+export interface AgyProviderSdk {
+  languageModel(modelId: string): LanguageModelV3
+  chat(modelId: string): LanguageModelV3
+}
+
+interface TrackedAgyTool {
+  key: string
+  msgId?: string
+  callId: string
+  toolName: string
+  title: string
+  inputJson: string
+  started: boolean
+  called: boolean
+  finished: boolean
+  lastStatus: string
+  lastResult: string
+}
+
+const TERMINAL_TOOL_STATUSES = new Set([
+  "completed",
+  "complete",
+  "done",
+  "success",
+  "succeeded",
+  "failed",
+  "error",
+  "cancelled",
+  "canceled",
+  "stopped",
+])
+
+const ERROR_TOOL_STATUSES = new Set(["failed", "error", "cancelled", "canceled", "stopped"])
+
+function makeCompletionId(): string {
+  return `agy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function getHeader(headers: Record<string, string | undefined> | undefined, name: string): string {
+  if (!headers) return ""
+  const target = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === "string") {
+      return v.trim()
+    }
+  }
+  return ""
+}
+
+function safeJsonStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return "{}"
+  }
+}
+
+function oneLine(text: string | undefined, max = 100): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim()
+  if (clean.length <= max) return clean
+  return `${clean.slice(0, Math.max(1, max - 1))}…`
+}
+
+function toolDetailKey(msgId: string, rawDetail: unknown, idx: number): string {
+  const td = (rawDetail && typeof rawDetail === "object" ? rawDetail : {}) as AgyToolDetailLike
+  return typeof td.stepIndex === "number" && Number.isFinite(td.stepIndex)
+    ? `${msgId}:step:${td.stepIndex}`
+    : `${msgId}:idx:${idx}`
+}
+
+function stripSystemReminders(text: string): string {
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim()
+}
+
+/**
+ * Extracts the latest user message text from an AI SDK v3 prompt array,
+ * stripping injected OpenCode `<system-reminder>` tags while preserving file
+ * attachment hints. Returns `""` if the message contained only OpenCode
+ * `<system-reminder>` text so synthetic harness reminders are never forwarded to `agy`.
+ */
+export function extractUserPrompt(prompt: LanguageModelV3Prompt): string {
+  for (let i = prompt.length - 1; i >= 0; i--) {
+    const msg = prompt[i]
+    if (!msg || msg.role !== "user") continue
+    const textParts: string[] = []
+    const attachmentNotes: string[] = []
+
+    for (const part of msg.content) {
+      if (part.type === "text" && typeof part.text === "string") {
+        const stripped = stripSystemReminders(part.text)
+        if (stripped) textParts.push(stripped)
+      } else if (part.type === "file") {
+        const filename = part.filename?.trim()
+        const urlHint = part.data instanceof URL ? part.data.toString() : ""
+        const label = filename || urlHint || part.mediaType || "file"
+        attachmentNotes.push(`[Attached file: ${label}]`)
+      }
+    }
+
+    const primary = textParts.join("\n\n").trim()
+    if (attachmentNotes.length > 0) {
+      return primary ? `${primary}\n\n${attachmentNotes.join("\n")}` : attachmentNotes.join("\n")
+    }
+    return primary
+  }
+  return ""
+}
+
+function deriveFallbackTitle(promptText: string): string {
+  const firstLine = promptText.split(/\r?\n/).find((l) => l.trim()) || "Antigravity session"
+  return oneLine(firstLine, 60) || "Antigravity session"
+}
+
+export interface OpenCodeTokenUsageLike {
+  input: number
+  output: number
+  reasoning: number
+  cache: {
+    read: number
+    write: number
+  }
+}
+
+export function mapContextMeterUsage(
+  contextMeter: Record<string, unknown> | null | undefined,
+  promptChars: number,
+  outputChars: number,
+  reasoningChars: number,
+): LanguageModelV3Usage {
+  if (contextMeter && typeof contextMeter === "object") {
+    const num = (k: string): number | undefined => {
+      const v = contextMeter[k]
+      return typeof v === "number" && Number.isFinite(v) ? v : undefined
+    }
+    const used = num("usedTokens")
+    const rawInput = num("inputTokens")
+    const cacheRead = num("cacheReadTokens")
+    const outputTotal = num("outputTokens")
+    const reasoning = num("thinkingTokens")
+
+    // `usedTokens` is total live context window occupancy whereas `inputTokens`
+    // may reflect only the last turn's uncached input (often < `cacheReadTokens`).
+    let inputTotal: number | undefined
+    if (used !== undefined) {
+      inputTotal = used
+    } else if (rawInput !== undefined && cacheRead !== undefined && rawInput < cacheRead) {
+      inputTotal = rawInput + cacheRead
+    } else {
+      inputTotal = rawInput ?? cacheRead
+    }
+
+    if (inputTotal !== undefined || outputTotal !== undefined) {
+      const effectiveCacheRead =
+        cacheRead !== undefined && inputTotal !== undefined ? Math.min(cacheRead, inputTotal) : cacheRead
+      const noCache =
+        inputTotal !== undefined && effectiveCacheRead !== undefined
+          ? Math.max(0, inputTotal - effectiveCacheRead)
+          : inputTotal
+      const textOut =
+        outputTotal !== undefined && reasoning !== undefined ? Math.max(0, outputTotal - reasoning) : outputTotal
+      return {
+        inputTokens: {
+          total: inputTotal,
+          noCache,
+          cacheRead: effectiveCacheRead,
+          cacheWrite: undefined,
+        },
+        outputTokens: {
+          total: outputTotal,
+          text: textOut,
+          reasoning,
+        },
+      }
+    }
+  }
+
+  const inEst = Math.max(0, Math.ceil(promptChars / 4))
+  const textEst = Math.max(0, Math.ceil(outputChars / 4))
+  const reasonEst = Math.max(0, Math.ceil(reasoningChars / 4))
+  return {
+    inputTokens: {
+      total: inEst,
+      noCache: inEst,
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
+    outputTokens: {
+      total: textEst + reasonEst,
+      text: textEst,
+      reasoning: reasonEst,
+    },
+  }
+}
+
+export function mapContextMeterToOpenCodeTokens(
+  contextMeter: Record<string, unknown> | null | undefined,
+): OpenCodeTokenUsageLike | undefined {
+  if (!contextMeter || typeof contextMeter !== "object") return undefined
+  const num = (k: string): number | undefined => {
+    const v = contextMeter[k]
+    return typeof v === "number" && Number.isFinite(v) ? v : undefined
+  }
+  if (
+    num("usedTokens") === undefined &&
+    num("inputTokens") === undefined &&
+    num("cacheReadTokens") === undefined &&
+    num("outputTokens") === undefined
+  ) {
+    return undefined
+  }
+  const usage = mapContextMeterUsage(contextMeter, 0, 0, 0)
+  return {
+    input: usage.inputTokens.total ?? 0,
+    output: usage.outputTokens.total ?? 0,
+    reasoning: usage.outputTokens.reasoning ?? 0,
+    cache: {
+      read: usage.inputTokens.cacheRead ?? 0,
+      write: usage.inputTokens.cacheWrite ?? 0,
+    },
+  }
+}
+
+function formatCompactTokens(n: number | undefined): string {
+  if (typeof n !== "number" || !Number.isFinite(n)) return ""
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`
+  return String(n)
+}
+
+export interface ReadOnlyCompactionOptions {
+  client: GatewayClient
+  sessionMap: SessionMap
+  sessionID: string
+  modelId?: string
+  onContextMeterObserved?: AgyProviderSdkOptions["onContextMeterObserved"]
+}
+
+/**
+ * Handles OpenCode's `compaction` hook without mutating `agy`: reads `agy`'s live
+ * `contextMeter` (pure read-only) to keep OpenCode's display aligned while leaving
+ * actual context compaction exclusively to `agy` (or explicit user `/agy:compact`).
+ */
+export async function buildReadOnlyCompactionResult(opts: ReadOnlyCompactionOptions): Promise<{
+  summary: string
+  tokens?: OpenCodeTokenUsageLike
+}> {
+  const bound = opts.sessionMap.getBySession(opts.sessionID)
+  if (!bound?.cascadeId) {
+    return { summary: "Context is managed natively by agy (no bound cascade yet)." }
+  }
+
+  const cascadeId = bound.cascadeId
+  const short = cascadeId.slice(0, 8)
+  const snap = await opts.client
+    .getMessages(cascadeId, { limit: 1 })
+    .catch(() => null)
+
+  if (snap) {
+    const cmMax =
+      typeof snap.contextMeter?.maxTokens === "number" && snap.contextMeter.maxTokens > 0
+        ? snap.contextMeter.maxTokens
+        : undefined
+    if (cmMax) {
+      const cmUsed =
+        typeof snap.contextMeter?.usedTokens === "number" ? snap.contextMeter.usedTokens : undefined
+      opts.onContextMeterObserved?.({
+        modelId: opts.modelId || AGY_DEFAULT_MODEL_ID,
+        maxTokens: cmMax,
+        usedTokens: cmUsed,
+        cascadeId,
+        sessionID: opts.sessionID,
+      })
+    }
+  }
+
+  const tokens = mapContextMeterToOpenCodeTokens(snap?.contextMeter)
+  const usedLabel = formatCompactTokens(
+    typeof snap?.contextMeter?.usedTokens === "number" ? snap.contextMeter.usedTokens : tokens?.input,
+  )
+  const summary = usedLabel
+    ? `Context is managed natively by agy (cascade ${short}, ${usedLabel} tokens). Run /agy:compact to compact manually.`
+    : `Context is managed natively by agy (cascade ${short}). Run /agy:compact to compact manually.`
+
+  return tokens ? { summary, tokens } : { summary }
+}
+
+/**
+ * Maps a Antigravity `toolDetails` entry onto OpenCode's native built-in TUI tool
+ * names (`read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent`) so
+ * OpenCode renders native collapsible tool widgets with icons and file paths.
+ */
+export function mapAgyToolDetail(raw: unknown): {
+  toolName: string
+  title: string
+  input: Record<string, unknown>
+  status: string
+  isTerminal: boolean
+  isError: boolean
+  resultText: string
+} {
+  const td = (raw && typeof raw === "object" ? raw : {}) as AgyToolDetailLike
+  const rawName = String(td.name || "").trim()
+  const lowerName = rawName.toLowerCase()
+  const kind = String(td.kind || "").trim().toLowerCase()
+  const summary = String(td.summary || "").trim()
+  const prefix = String(td.prefix || "").trim()
+  const status = String(td.status || "completed").trim().toLowerCase()
+  const filePath = td.fileUri ? fileUriToPath(td.fileUri) : td.fileName || ""
+  const durationNote =
+    typeof td.duration === "number" && Number.isFinite(td.duration) && td.duration > 0
+      ? ` (${td.duration >= 1000 ? `${(td.duration / 1000).toFixed(1)}s` : `${Math.round(td.duration)}ms`})`
+      : ""
+
+  let toolName = rawName || kind || "agy_tool"
+  let title = summary || (prefix && filePath ? `${prefix} ${filePath}` : rawName || "Tool")
+  let input: Record<string, unknown> = {}
+
+  if (
+    kind === "read" ||
+    lowerName === "read_file" ||
+    lowerName === "view_file" ||
+    lowerName === "view_file_outline" ||
+    lowerName === "view_code_item"
+  ) {
+    toolName = "read"
+    title = summary || (filePath ? `Read ${filePath}` : "Read")
+    input = {
+      ...(filePath ? { path: filePath } : {}),
+      ...(typeof td.startLine === "number" ? { offset: td.startLine } : {}),
+      ...(typeof td.endLine === "number" && typeof td.startLine === "number"
+        ? { limit: Math.max(1, td.endLine - td.startLine + 1) }
+        : {}),
+    }
+  } else if (
+    kind === "edit" ||
+    kind === "write" ||
+    kind === "delete" ||
+    kind === "move" ||
+    lowerName === "edit_file" ||
+    lowerName === "write_file" ||
+    lowerName === "replace_file_content" ||
+    lowerName === "multi_replace_file_content" ||
+    lowerName === "write_to_file"
+  ) {
+    toolName = "edit"
+    title = summary || (filePath ? `Edit ${filePath}` : "Edit")
+    input = { ...(filePath ? { path: filePath } : {}) }
+  } else if (
+    kind === "execute" ||
+    kind === "command" ||
+    kind === "terminal" ||
+    lowerName === "run_command" ||
+    lowerName === "command_status" ||
+    lowerName === "send_command_input"
+  ) {
+    toolName = "shell"
+    title = oneLine(summary || rawName, 90) || "shell"
+    input = { command: summary || rawName || "shell" }
+  } else if (
+    kind === "search" ||
+    lowerName === "grep_search" ||
+    lowerName === "find_by_name" ||
+    lowerName === "list_dir" ||
+    lowerName === "grep" ||
+    lowerName === "glob"
+  ) {
+    toolName = "grep"
+    title = oneLine(summary || rawName, 90) || "Search"
+    input = {
+      ...(summary ? { pattern: oneLine(summary, 120) } : {}),
+      ...(filePath ? { path: filePath } : {}),
+    }
+  } else if (
+    kind === "fetch" ||
+    kind === "web" ||
+    lowerName === "search_web" ||
+    lowerName === "read_url_content" ||
+    lowerName === "webfetch"
+  ) {
+    toolName = "webfetch"
+    const urlMatch = summary.match(/https?:\/\/\S+/)
+    title = oneLine(summary || rawName, 90) || "Web"
+    input = { ...(urlMatch ? { url: urlMatch[0] } : summary ? { url: oneLine(summary, 120) } : {}) }
+  } else if (lowerName === "update_steps" || lowerName === "todowrite") {
+    toolName = "todowrite"
+    title = summary || "Update checklist"
+    input = summary ? { summary } : {}
+  } else if (lowerName === "invoke_subagent" || kind === "subagent") {
+    toolName = "subagent"
+    title = oneLine(summary || rawName, 90) || "Subagent"
+    input = { description: oneLine(summary || rawName, 120) }
+  } else {
+    toolName = oneLine(rawName || kind || "agy_tool", 32)
+    title = oneLine(summary || toolName, 90)
+    input = {
+      ...(summary ? { summary: oneLine(summary, 140) } : {}),
+      ...(filePath ? { path: filePath } : {}),
+    }
+  }
+
+  const isTerminal = TERMINAL_TOOL_STATUSES.has(status) || !status
+  const isError = ERROR_TOOL_STATUSES.has(status)
+  const resultText = `${title}${durationNote}${isError ? ` [${status}]` : ""}`
+
+  return {
+    toolName,
+    title,
+    input,
+    status: status || "completed",
+    isTerminal,
+    isError,
+    resultText,
+  }
+}
+
+function mapPlanStatus(raw: string | undefined): "pending" | "in_progress" | "completed" {
+  const s = String(raw || "").toLowerCase()
+  if (s === "done" || s === "completed") return "completed"
+  if (s === "in_progress" || s === "running" || s === "active") return "in_progress"
+  return "pending"
+}
+
+export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProviderSdk {
+  const makeModel = (modelId: string): LanguageModelV3 => new AgyLanguageModel(modelId, options)
+  return {
+    languageModel: makeModel,
+    chat: makeModel,
+  }
+}
+
+/**
+ * In-process AI SDK v3 LanguageModel delegating OpenCode's native built-in
+ * session loop directly to official Antigravity CLI (`agy acp`) sessions.
+ */
+export class AgyLanguageModel implements LanguageModelV3 {
+  readonly specificationVersion = "v3" as const
+  readonly provider = AGY_PROVIDER_ID
+  readonly modelId: string
+  readonly supportedUrls: Record<string, RegExp[]> = {}
+
+  private readonly opts: AgyProviderSdkOptions
+
+  constructor(modelId: string, opts: AgyProviderSdkOptions) {
+    this.modelId = modelId
+    this.opts = opts
+  }
+
+  private resolveExplicitModel(): string | undefined {
+    const id = this.modelId.trim()
+    if (!id || id === AGY_DEFAULT_MODEL_ID) return undefined
+    return id
+  }
+
+  private handleAuxiliary(
+    options: LanguageModelV3CallOptions,
+    kind: string,
+    sessionID: string,
+  ): { text: string; usage: LanguageModelV3Usage } {
+    const promptText = extractUserPrompt(options.prompt)
+    if (kind === "title") {
+      const bound = sessionID ? this.opts.sessionMap.getBySession(sessionID) : undefined
+      const title =
+        bound?.title && bound.title !== "(untitled)" ? bound.title : deriveFallbackTitle(promptText)
+      return {
+        text: title,
+        usage: mapContextMeterUsage(null, promptText.length, title.length, 0),
+      }
+    }
+    const text = "OK"
+    return {
+      text,
+      usage: mapContextMeterUsage(null, promptText.length, text.length, 0),
+    }
+  }
+
+  async doGenerate(options: LanguageModelV3CallOptions): Promise<LanguageModelV3GenerateResult> {
+    const kind = getHeader(options.headers, "x-agy-kind")
+    // Strict UI-only boundary: only local auxiliary lookups (e.g. `title`) may use doGenerate;
+    // primary / raw inference calls without a streaming UI session are explicitly refused.
+    if (!kind || kind === "primary") {
+      throw new Error(
+        "agy/* models only operate as a display/input UI for interactive OpenCode sessions and cannot be used for raw text generation or external agent loops.",
+      )
+    }
+    const { stream } = await this.doStream(options)
+    const reader = stream.getReader()
+    const content: LanguageModelV3Content[] = []
+    let currentText = ""
+    let currentReasoning = ""
+    let finishReason: LanguageModelV3FinishReason = { unified: "stop", raw: "stop" }
+    let usage: LanguageModelV3Usage = mapContextMeterUsage(null, 0, 0, 0)
+    let responseId = makeCompletionId()
+    let timestamp = new Date()
+
+    const flushText = () => {
+      if (currentText) {
+        content.push({ type: "text", text: currentText })
+        currentText = ""
+      }
+    }
+    const flushReasoning = () => {
+      if (currentReasoning) {
+        content.push({ type: "reasoning", text: currentReasoning })
+        currentReasoning = ""
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (!value) continue
+      switch (value.type) {
+        case "response-metadata":
+          if (value.id) responseId = value.id
+          if (value.timestamp) timestamp = value.timestamp
+          break
+        case "reasoning-delta":
+          flushText()
+          currentReasoning += value.delta
+          break
+        case "reasoning-end":
+          flushReasoning()
+          break
+        case "text-delta":
+          flushReasoning()
+          currentText += value.delta
+          break
+        case "text-end":
+          flushText()
+          break
+        case "tool-call":
+          flushReasoning()
+          flushText()
+          content.push({
+            type: "tool-call",
+            toolCallId: value.toolCallId,
+            toolName: value.toolName,
+            input: value.input,
+            providerExecuted: value.providerExecuted,
+            dynamic: value.dynamic,
+          })
+          break
+        case "tool-result":
+          flushReasoning()
+          flushText()
+          content.push({
+            type: "tool-result",
+            toolCallId: value.toolCallId,
+            toolName: value.toolName,
+            result: value.result,
+            ...(value.isError ? { isError: true } : {}),
+            dynamic: value.dynamic,
+          })
+          break
+        case "finish":
+          flushReasoning()
+          flushText()
+          finishReason = value.finishReason
+          usage = value.usage
+          break
+      }
+    }
+
+    flushReasoning()
+    flushText()
+
+    return {
+      content,
+      finishReason,
+      usage,
+      warnings: [],
+      response: {
+        id: responseId,
+        timestamp,
+        modelId: this.modelId,
+      },
+    }
+  }
+
+  async doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
+    const completionId = makeCompletionId()
+    const timestamp = new Date()
+    const modelId = this.modelId
+    const explicitModel = this.resolveExplicitModel()
+    const sessionID = getHeader(options.headers, "x-agy-session")
+    const kind = getHeader(options.headers, "x-agy-kind") || "primary"
+    const headerWorkspace = getHeader(options.headers, "x-agy-workspace")
+    const workspaceDir = canonicalizePath(headerWorkspace || this.opts.workspaceDir)
+    const iosSync = getHeader(options.headers, "x-agy-sync") === "1"
+    const turnStartedAt = Date.now()
+
+    // Auxiliary requests (`title`, `generate`, etc.) never create a cascade or call upstream agy.
+    if (kind !== "primary") {
+      const auxPromptText = extractUserPrompt(options.prompt)
+      const auxBound = sessionID ? this.opts.sessionMap.getBySession(sessionID) : undefined
+      this.opts.traffic?.recordAiSdkPrompt({
+        modelId,
+        kind,
+        sessionID: sessionID || undefined,
+        cascadeId: auxBound?.cascadeId,
+        workspaceDir,
+        extractedPrompt: auxPromptText,
+        rawPrompt: options.prompt,
+      })
+      const aux = this.handleAuxiliary(options, kind, sessionID)
+      const finishReason: LanguageModelV3FinishReason = { unified: "stop", raw: kind }
+      this.opts.traffic?.recordAiSdkFinish({
+        modelId,
+        sessionID: sessionID || undefined,
+        cascadeId: auxBound?.cascadeId,
+        finishReason,
+        usage: aux.usage,
+        durationMs: Date.now() - turnStartedAt,
+        isAux: true,
+      })
+      const stream = new ReadableStream<LanguageModelV3StreamPart>({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] })
+          controller.enqueue({ type: "response-metadata", id: completionId, timestamp, modelId })
+          if (aux.text) {
+            controller.enqueue({ type: "text-start", id: "text-1" })
+            controller.enqueue({ type: "text-delta", id: "text-1", delta: aux.text })
+            controller.enqueue({ type: "text-end", id: "text-1" })
+          }
+          controller.enqueue({
+            type: "finish",
+            finishReason,
+            usage: aux.usage,
+          })
+          controller.close()
+        },
+      })
+      return { stream }
+    }
+
+    // Strict UI-only boundary: refuse direct/non-session calls lacking `x-agy-session`
+    // (prevents using `agy` as a raw model proxy or inference backend outside OpenCode's UI).
+    if (!sessionID) {
+      throw new Error(
+        "agy/* models require an interactive OpenCode UI session (missing x-agy-session) and cannot be used as a raw model backend.",
+      )
+    }
+
+    const promptText = extractUserPrompt(options.prompt)
+    const opts = this.opts
+    const initialBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
+    const promptTrafficEntry = opts.traffic?.recordAiSdkPrompt({
+      modelId,
+      kind,
+      sessionID: sessionID || undefined,
+      cascadeId: initialBinding?.cascadeId,
+      workspaceDir,
+      iosSync,
+      extractedPrompt: promptText,
+      rawPrompt: options.prompt,
+    })
+    const createWatcher = opts.createWatcherFn ?? createCascadeWatcher
+    const settleMs = opts.settleMs ?? 250
+    const emptySettleMs = opts.emptySettleMs ?? 1200
+    const startTimeoutMs = opts.startTimeoutMs ?? 30_000
+    const activePollMs = opts.activePollMs ?? 450
+    const idlePollMs = opts.idlePollMs ?? 2_000
+    const preferWs = opts.preferWs ?? true
+
+    let closed = false
+    let finished = false
+    let watcher: CascadeWatcher | null = null
+    let activeCascadeId = ""
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let startTimer: ReturnType<typeof setTimeout> | null = null
+    let activeInteraction: { key: string; abort: AbortController } | null = null
+    let activeProceed: { uri: string; abort: AbortController } | null = null
+
+    const clearTimers = () => {
+      if (settleTimer) {
+        clearTimeout(settleTimer)
+        settleTimer = null
+      }
+      if (startTimer) {
+        clearTimeout(startTimer)
+        startTimer = null
+      }
+    }
+
+    const stopEverything = () => {
+      clearTimers()
+      if (activeInteraction) {
+        const prevKey = activeInteraction.key
+        try {
+          activeInteraction.abort.abort()
+        } catch {}
+        activeInteraction = null
+        if (sessionID && activeCascadeId) {
+          opts.onInteractionCleared?.({ sessionID, cascadeId: activeCascadeId, previousKey: prevKey })
+        }
+      }
+      if (activeProceed) {
+        const prevUri = activeProceed.uri
+        try {
+          activeProceed.abort.abort()
+        } catch {}
+        activeProceed = null
+        if (sessionID && activeCascadeId) {
+          opts.onInteractionCleared?.({ sessionID, cascadeId: activeCascadeId, previousKey: `proceed:${prevUri}` })
+        }
+      }
+      if (watcher) {
+        try {
+          watcher.stop()
+        } catch {}
+        watcher = null
+      }
+    }
+
+    let onAbort: (() => void) | null = null
+
+    const stream = new ReadableStream<LanguageModelV3StreamPart>({
+      start(streamController) {
+        const pendingStreamParts: Array<Record<string, unknown>> = []
+
+        const emit = (part: LanguageModelV3StreamPart) => {
+          if (closed) return
+          if (
+            opts.traffic &&
+            part.type !== "stream-start" &&
+            part.type !== "response-metadata" &&
+            part.type !== "finish"
+          ) {
+            pendingStreamParts.push(part as unknown as Record<string, unknown>)
+          }
+          try {
+            streamController.enqueue(part)
+          } catch {
+            closed = true
+          }
+        }
+
+        const flushStreamTraffic = () => {
+          if (!opts.traffic || pendingStreamParts.length === 0) return
+          const batch = pendingStreamParts.splice(0, pendingStreamParts.length)
+          opts.traffic.recordAiSdkStream({
+            modelId,
+            sessionID: sessionID || undefined,
+            cascadeId: activeCascadeId || undefined,
+            parts: batch,
+          })
+        }
+
+        let partSeq = 0
+        let activeTextId: string | undefined
+        let activeReasoningId: string | undefined
+        let totalOutputChars = 0
+        let totalReasoningChars = 0
+        let emittedFinish = false
+
+        const closeText = () => {
+          if (!activeTextId) return
+          emit({ type: "text-end", id: activeTextId })
+          activeTextId = undefined
+        }
+
+        const closeReasoning = () => {
+          if (!activeReasoningId) return
+          emit({ type: "reasoning-end", id: activeReasoningId })
+          activeReasoningId = undefined
+        }
+
+        const closeContentBlocks = () => {
+          closeReasoning()
+          closeText()
+        }
+
+        const emitText = (delta: string) => {
+          if (!delta) return
+          closeReasoning()
+          if (!activeTextId) {
+            activeTextId = `text-${++partSeq}`
+            emit({ type: "text-start", id: activeTextId })
+          }
+          totalOutputChars += delta.length
+          emit({ type: "text-delta", id: activeTextId, delta })
+        }
+
+        const emitReasoning = (delta: string) => {
+          if (!delta) return
+          closeText()
+          if (!activeReasoningId) {
+            activeReasoningId = `reasoning-${++partSeq}`
+            emit({ type: "reasoning-start", id: activeReasoningId })
+          }
+          totalReasoningChars += delta.length
+          emit({ type: "reasoning-delta", id: activeReasoningId, delta })
+        }
+
+        const emitInlineNoticeTool = (
+          toolName: string,
+          title: string,
+          inputObj: Record<string, unknown>,
+          result: NonNullable<JSONValue>,
+        ) => {
+          closeContentBlocks()
+          const callId = `agy-note-${++partSeq}`
+          emit({
+            type: "tool-input-start",
+            id: callId,
+            toolName,
+            title,
+            providerExecuted: true,
+            dynamic: true,
+          })
+          emit({ type: "tool-input-end", id: callId })
+          emit({
+            type: "tool-call",
+            toolCallId: callId,
+            toolName,
+            input: safeJsonStringify(inputObj),
+            providerExecuted: true,
+            dynamic: true,
+          })
+          emit({
+            type: "tool-result",
+            toolCallId: callId,
+            toolName,
+            result,
+            dynamic: true,
+          })
+        }
+
+        const trackedTools = new Map<string, TrackedAgyTool>()
+
+        const closeRemainingTools = () => {
+          for (const t of trackedTools.values()) {
+            if (!t.finished) {
+              t.finished = true
+              emit({
+                type: "tool-result",
+                toolCallId: t.callId,
+                toolName: t.toolName,
+                result: t.lastResult || t.title,
+                ...(ERROR_TOOL_STATUSES.has(t.lastStatus) ? { isError: true } : {}),
+                dynamic: true,
+              })
+            }
+          }
+        }
+
+        const finalize = (rawReason: string, snap?: MessagesPayload | null) => {
+          if (finished || closed) return
+          finished = true
+          stopEverything()
+          if (onAbort) {
+            options.abortSignal?.removeEventListener("abort", onAbort)
+            onAbort = null
+          }
+          closeRemainingTools()
+          closeContentBlocks()
+
+          if (sessionID && activeCascadeId && snap) {
+            const patch: {
+              trajectoryId?: string
+              title?: string
+              lastStepCount?: number
+              lastMessageCount?: number
+            } = {
+              lastStepCount: snap.totalSteps,
+              lastMessageCount: snap.totalMessages,
+            }
+            if (snap.trajectoryId) patch.trajectoryId = snap.trajectoryId
+            if (snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled") patch.title = snap.title
+            opts.sessionMap.update(sessionID, patch)
+          }
+
+          if (!emittedFinish) {
+            emittedFinish = true
+            flushStreamTraffic()
+            const finishReason: LanguageModelV3FinishReason = { unified: "stop", raw: rawReason }
+            const usage = mapContextMeterUsage(
+              snap?.contextMeter,
+              promptText.length,
+              totalOutputChars,
+              totalReasoningChars,
+            )
+            opts.traffic?.recordAiSdkFinish({
+              modelId,
+              sessionID: sessionID || undefined,
+              cascadeId: activeCascadeId || undefined,
+              finishReason,
+              usage,
+              durationMs: Date.now() - turnStartedAt,
+              isError: rawReason === "error" || Boolean(snap?.hasError),
+            })
+            emit({
+              type: "finish",
+              finishReason,
+              usage,
+            })
+          }
+          closed = true
+          try {
+            streamController.close()
+          } catch {}
+        }
+
+        emit({ type: "stream-start", warnings: [] })
+        emit({ type: "response-metadata", id: completionId, timestamp, modelId })
+
+        const runTurn = async () => {
+          if (options.abortSignal?.aborted) {
+            finalize("aborted", null)
+            return
+          }
+
+          if (opts.isSubagentSession) {
+            const isChild = await opts.isSubagentSession(sessionID).catch(() => false)
+            if (isChild) {
+              emitText(
+                "[agy] agy/* models are UI-only for top-level interactive sessions and cannot be driven by OpenCode subagent loops.",
+              )
+              finalize("subagent_rejected", null)
+              return
+            }
+          }
+
+          // Baseline state from before this turn so we emit only deltas from this turn.
+          const baselineMsgIds = new Set<string>()
+          const baselineTextLen = new Map<string, number>()
+          const baselineThinkingLen = new Map<string, number>()
+          const baselineToolKeys = new Set<string>()
+          const baselinePlanSigs = new Set<string>()
+          let baselineTotalSteps = 0
+          let baselineTotalMessages = 0
+          let lastTrajectoryId = ""
+
+          const captureBaseline = (snap: MessagesPayload) => {
+            baselineTotalSteps = snap.totalSteps
+            baselineTotalMessages = snap.totalMessages
+            if (snap.trajectoryId) lastTrajectoryId = snap.trajectoryId
+            for (const m of snap.messages || []) {
+              baselineMsgIds.add(m.id)
+              baselineTextLen.set(m.id, (m.text || "").length)
+              baselineThinkingLen.set(m.id, (m.thinking || "").length)
+              if (m.type === "tools" && Array.isArray(m.toolDetails)) {
+                m.toolDetails.forEach((td, idx) => {
+                  baselineToolKeys.add(toolDetailKey(m.id, td, idx))
+                })
+              }
+              if (m.type === "step_plan" && m.stepPlan?.items) {
+                baselinePlanSigs.add(`${m.id}:${safeJsonStringify(m.stepPlan.items)}`)
+              }
+            }
+          }
+
+          try {
+            const existingBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
+            let boundCascadeId = existingBinding?.cascadeId || ""
+
+            if (boundCascadeId) {
+              try {
+                const preSnap = await opts.client.getMessages(boundCascadeId, {
+                  limit: 50,
+                  cwd: workspaceDir,
+                })
+                if (!iosSync) {
+                  captureBaseline(preSnap)
+                } else {
+                  // For iOS sync, skip messages already accounted for in previous turn count.
+                  const alreadySeen = Math.max(0, existingBinding?.lastMessageCount ?? 0)
+                  const msgs = preSnap.messages || []
+                  const skipCount = Math.min(alreadySeen, msgs.length)
+                  for (let i = 0; i < skipCount; i++) {
+                    const m = msgs[i]!
+                    baselineMsgIds.add(m.id)
+                    baselineTextLen.set(m.id, (m.text || "").length)
+                    baselineThinkingLen.set(m.id, (m.thinking || "").length)
+                  }
+                  if (preSnap.trajectoryId) lastTrajectoryId = preSnap.trajectoryId
+                }
+              } catch (err) {
+                const code = (err as { code?: string })?.code
+                const status = (err as { status?: number })?.status
+                if (code === "not_found" || status === 404) {
+                  if (sessionID) opts.sessionMap.unbind(sessionID)
+                  boundCascadeId = ""
+                } else {
+                  throw err
+                }
+              }
+            }
+
+            if (boundCascadeId) {
+              activeCascadeId = boundCascadeId
+              if (!iosSync) {
+                if (!promptText) {
+                  finalize("empty_prompt", null)
+                  return
+                }
+                await opts.client.sendMessage({
+                  cascadeId: boundCascadeId,
+                  text: promptText,
+                  ...(explicitModel ? { model: explicitModel } : {}),
+                  queueIfBusy: "auto",
+                })
+              }
+            } else {
+              if (iosSync || !promptText) {
+                finalize("empty_prompt", null)
+                return
+              }
+              const created = await opts.client.createSession({
+                workspaceDir,
+                prompt: promptText,
+                ...(explicitModel ? { model: explicitModel } : {}),
+              })
+              activeCascadeId = created.cascadeId
+              if (promptTrafficEntry) {
+                opts.traffic?.backfillCascadeId(promptTrafficEntry.seq, activeCascadeId)
+              }
+              if (sessionID) {
+                opts.sessionMap.bind(sessionID, {
+                  cascadeId: activeCascadeId,
+                  trajectoryId: "",
+                  workspaceDir,
+                  lastStepCount: 0,
+                  lastMessageCount: 0,
+                })
+                opts.onSessionBound?.({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  trajectoryId: "",
+                })
+              }
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            emitText(`[agy error] ${msg}`)
+            finalize("error", null)
+            return
+          }
+
+          if (options.abortSignal?.aborted || closed) {
+            if (activeCascadeId) void opts.client.stopCascade(activeCascadeId).catch(() => {})
+            finalize("aborted", null)
+            return
+          }
+
+          onAbort = () => {
+            if (finished || closed) return
+            if (activeCascadeId) {
+              const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
+              if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
+              else stopCall()
+            }
+            finalize("aborted", lastSnapshot)
+          }
+          options.abortSignal?.addEventListener("abort", onAbort, { once: true })
+
+          const emittedTextLen = new Map<string, number>()
+          const emittedThinkingLen = new Map<string, number>()
+          const emittedPlanSigs = new Set<string>()
+          const emittedErrorIds = new Set<string>()
+          const emittedToolMsgFallback = new Set<string>()
+          const handledInteractionKeys = new Set<string>()
+          const promptedProceedUris = new Set<string>()
+          let lastNotifiedTitle = ""
+          let lastObservedMaxTokens = 0
+          let lastSnapshot: MessagesPayload | null = null
+          let sawActivity = iosSync
+          let emittedAssistantOutput = false
+          let lastAgentMsgId = ""
+
+          const armStartTimer = () => {
+            if (startTimer) clearTimeout(startTimer)
+            startTimer = setTimeout(() => {
+              startTimer = null
+              if (finished || closed) return
+              if (!sawActivity && !lastSnapshot?.isBusy && !lastSnapshot?.pendingInteraction && !activeInteraction) {
+                finalize("idle_timeout", lastSnapshot)
+              }
+            }, startTimeoutMs)
+            startTimer.unref?.()
+          }
+
+          const scheduleSettle = () => {
+            if (settleTimer) clearTimeout(settleTimer)
+            const delay =
+              emittedAssistantOutput || lastSnapshot?.hasError || lastSnapshot?.canProceed
+                ? settleMs
+                : emptySettleMs
+            settleTimer = setTimeout(() => {
+              settleTimer = null
+              if (finished || closed) return
+              const snap = lastSnapshot
+              if (!snap || snap.isBusy || snap.pendingInteraction || activeInteraction || activeProceed) {
+                return
+              }
+
+              // If agy paused with a reviewable plan (`canProceed`), prompt interactively once per artifact URI.
+              if (
+                snap.canProceed &&
+                snap.proceedArtifactUri &&
+                opts.handleProceed &&
+                sessionID &&
+                !promptedProceedUris.has(snap.proceedArtifactUri)
+              ) {
+                const uri = snap.proceedArtifactUri
+                promptedProceedUris.add(uri)
+                const abort = new AbortController()
+                activeProceed = { uri, abort }
+                opts.onInteractionPending?.({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  proceedArtifactUri: uri,
+                })
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  phase: "waiting",
+                  interactionType: "plan_proceed",
+                  title: "Plan ready to proceed",
+                  target: uri,
+                })
+                const runProceed = () =>
+                  opts.handleProceed!({
+                    sessionID,
+                    cascadeId: activeCascadeId,
+                    proceedArtifactUri: uri,
+                    model: explicitModel,
+                    signal: abort.signal,
+                  })
+                void (opts.traffic ? opts.traffic.runWithSession(sessionID, runProceed) : runProceed())
+                  .then((res) => {
+                    if (activeProceed?.uri === uri) {
+                      activeProceed = null
+                      opts.onInteractionCleared?.({
+                        sessionID,
+                        cascadeId: activeCascadeId,
+                        previousKey: `proceed:${uri}`,
+                      })
+                    }
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: res.cancelled ? "cancelled" : "resolved",
+                      interactionType: "plan_proceed",
+                      title: res.proceeded ? "Proceeded with plan" : "Paused for feedback",
+                      target: uri,
+                    })
+                    if (finished || closed) return
+                    if (res.proceeded) {
+                      baselineTotalSteps = snap.totalSteps
+                      sawActivity = false
+                      emittedAssistantOutput = false
+                      armStartTimer()
+                      void watcher?.refresh({ forceFull: true }).catch(() => {})
+                      return
+                    }
+                    finalize("plan_waiting", lastSnapshot)
+                  })
+                  .catch((err) => {
+                    if (activeProceed?.uri === uri) {
+                      activeProceed = null
+                      opts.onInteractionCleared?.({
+                        sessionID,
+                        cascadeId: activeCascadeId,
+                        previousKey: `proceed:${uri}`,
+                      })
+                    }
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: "error",
+                      interactionType: "plan_proceed",
+                      title: err instanceof Error ? err.message : String(err),
+                      target: uri,
+                      isError: true,
+                    })
+                    finalize("plan_waiting", lastSnapshot)
+                  })
+                return
+              }
+
+              if (snap.hasError && snap.errorMessage && !emittedAssistantOutput) {
+                emitText(`[agy error] ${snap.errorMessage}`)
+              }
+              finalize(snap.resolvedStatus || "IDLE", snap)
+            }, delay)
+            settleTimer.unref?.()
+          }
+
+          const processMessage = (m: CascadeMessage) => {
+            if (m.type === "user") {
+              if (!baselineMsgIds.has(m.id)) {
+                sawActivity = true
+              }
+              return
+            }
+
+            // Thinking (either standalone `thinking` message or `m.thinking` attached to an `agent` message)
+            const thinkingText = m.type === "thinking" ? m.text || m.thinking || "" : m.thinking || ""
+            if (thinkingText) {
+              const prevLen = emittedThinkingLen.get(m.id) ?? baselineThinkingLen.get(m.id) ?? 0
+              if (thinkingText.length > prevLen) {
+                const delta = thinkingText.slice(prevLen)
+                emittedThinkingLen.set(m.id, thinkingText.length)
+                sawActivity = true
+                emittedAssistantOutput = true
+                emitReasoning(delta)
+              }
+            }
+            if (m.type === "thinking") return
+
+            // Tool calls (`toolDetails` array or fallback `toolNames`)
+            if (m.type === "tools") {
+              if (Array.isArray(m.toolDetails) && m.toolDetails.length > 0) {
+                const seenKeys = new Set<string>()
+                m.toolDetails.forEach((rawDetail, idx) => {
+                  const key = toolDetailKey(m.id, rawDetail, idx)
+                  seenKeys.add(key)
+                  if (baselineToolKeys.has(key)) return
+
+                  const mapped = mapAgyToolDetail(rawDetail)
+                  let tracked = trackedTools.get(key)
+                  if (!tracked) {
+                    tracked = {
+                      key,
+                      msgId: m.id,
+                      callId: `agy-tool-${++partSeq}`,
+                      toolName: mapped.toolName,
+                      title: mapped.title,
+                      inputJson: safeJsonStringify(mapped.input),
+                      started: false,
+                      called: false,
+                      finished: false,
+                      lastStatus: mapped.status,
+                      lastResult: mapped.resultText,
+                    }
+                    trackedTools.set(key, tracked)
+                  } else {
+                    tracked.lastStatus = mapped.status
+                    tracked.lastResult = mapped.resultText
+                    tracked.title = mapped.title
+                  }
+
+                  sawActivity = true
+                  emittedAssistantOutput = true
+
+                  if (!tracked.started) {
+                    closeContentBlocks()
+                    tracked.started = true
+                    emit({
+                      type: "tool-input-start",
+                      id: tracked.callId,
+                      toolName: tracked.toolName,
+                      title: tracked.title,
+                      providerExecuted: true,
+                      dynamic: true,
+                    })
+                  }
+                  if (!tracked.called) {
+                    tracked.called = true
+                    emit({ type: "tool-input-end", id: tracked.callId })
+                    emit({
+                      type: "tool-call",
+                      toolCallId: tracked.callId,
+                      toolName: tracked.toolName,
+                      input: tracked.inputJson,
+                      providerExecuted: true,
+                      dynamic: true,
+                    })
+                  }
+                  if (mapped.isTerminal && !tracked.finished) {
+                    tracked.finished = true
+                    emit({
+                      type: "tool-result",
+                      toolCallId: tracked.callId,
+                      toolName: tracked.toolName,
+                      result: mapped.resultText,
+                      ...(mapped.isError ? { isError: true } : {}),
+                      dynamic: true,
+                    })
+                  }
+                })
+
+                // Close transient placeholder entries (e.g. "Preparing ...") whose key vanished from toolDetails.
+                for (const t of trackedTools.values()) {
+                  if (t.msgId === m.id && !t.finished && !seenKeys.has(t.key)) {
+                    t.finished = true
+                    emit({
+                      type: "tool-result",
+                      toolCallId: t.callId,
+                      toolName: t.toolName,
+                      result: t.lastResult || t.title,
+                      ...(ERROR_TOOL_STATUSES.has(t.lastStatus) ? { isError: true } : {}),
+                      dynamic: true,
+                    })
+                  }
+                }
+                return
+              }
+
+              if (!baselineMsgIds.has(m.id) && !emittedToolMsgFallback.has(m.id)) {
+                emittedToolMsgFallback.add(m.id)
+                const names = Array.isArray(m.toolNames) ? m.toolNames.join(", ") : ""
+                const summary = m.focusText || m.text || names || `${m.toolCount ?? 1} tool(s)`
+                sawActivity = true
+                emittedAssistantOutput = true
+                emitInlineNoticeTool("agy_tools", oneLine(summary, 80), { tools: m.toolNames ?? [] }, summary)
+              }
+              return
+            }
+
+            // Step plan -> native `todowrite` widget
+            if (m.type === "step_plan" && Array.isArray(m.stepPlan?.items) && m.stepPlan.items.length > 0) {
+              const sig = `${m.id}:${safeJsonStringify(m.stepPlan.items)}`
+              if (!baselinePlanSigs.has(sig) && !emittedPlanSigs.has(sig)) {
+                emittedPlanSigs.add(sig)
+                sawActivity = true
+                emittedAssistantOutput = true
+                const todos = m.stepPlan.items.map((item, idx) => ({
+                  id: `${m.id}-${idx + 1}`,
+                  content: String(item.text || item.title || `Step ${idx + 1}`),
+                  status: mapPlanStatus(item.status),
+                  priority: "medium",
+                }))
+                const doneCount = todos.filter((t) => t.status === "completed").length
+                emitInlineNoticeTool(
+                  "todowrite",
+                  `Plan (${doneCount}/${todos.length})`,
+                  { todos },
+                  todos.map((t) => `[${t.status === "completed" ? "x" : t.status === "in_progress" ? "~" : " "}] ${t.content}`).join("\n"),
+                )
+              }
+              return
+            }
+
+            // Subagent / workflow
+            if ((m.type === "subagent" || m.type === "workflow") && !baselineMsgIds.has(m.id)) {
+              const key = `${m.type}:${m.id}`
+              const meta = (m.type === "subagent" ? m.subagent : m.workflow) || {}
+              const status = String(meta.status || "running").toLowerCase()
+              const label =
+                String(meta.role || meta.description || meta.typeName || m.text || m.type).trim() || m.type
+              let tracked = trackedTools.get(key)
+              if (!tracked) {
+                tracked = {
+                  key,
+                  callId: `agy-sub-${++partSeq}`,
+                  toolName: "subagent",
+                  title: oneLine(label, 80),
+                  inputJson: safeJsonStringify({ description: oneLine(label, 120) }),
+                  started: false,
+                  called: false,
+                  finished: false,
+                  lastStatus: status,
+                  lastResult: `${label} (${status})`,
+                }
+                trackedTools.set(key, tracked)
+                sawActivity = true
+                emittedAssistantOutput = true
+                closeContentBlocks()
+                tracked.started = true
+                tracked.called = true
+                emit({
+                  type: "tool-input-start",
+                  id: tracked.callId,
+                  toolName: tracked.toolName,
+                  title: tracked.title,
+                  providerExecuted: true,
+                  dynamic: true,
+                })
+                emit({ type: "tool-input-end", id: tracked.callId })
+                emit({
+                  type: "tool-call",
+                  toolCallId: tracked.callId,
+                  toolName: tracked.toolName,
+                  input: tracked.inputJson,
+                  providerExecuted: true,
+                  dynamic: true,
+                })
+              }
+              tracked.lastStatus = status
+              tracked.lastResult = `${label} (${status})`
+              if (TERMINAL_TOOL_STATUSES.has(status) && !tracked.finished) {
+                tracked.finished = true
+                emit({
+                  type: "tool-result",
+                  toolCallId: tracked.callId,
+                  toolName: tracked.toolName,
+                  result: tracked.lastResult,
+                  ...(ERROR_TOOL_STATUSES.has(status) ? { isError: true } : {}),
+                  dynamic: true,
+                })
+              }
+              return
+            }
+
+            // Error message
+            if (m.type === "error") {
+              if (!baselineMsgIds.has(m.id) && !emittedErrorIds.has(m.id) && m.text) {
+                emittedErrorIds.add(m.id)
+                sawActivity = true
+                emittedAssistantOutput = true
+                emitText(`\n\n**Error:** ${m.text}`)
+              }
+              return
+            }
+
+            // Agent markdown reply (`agent` or default)
+            const text = m.text || ""
+            if (text) {
+              const prevLen = emittedTextLen.get(m.id) ?? baselineTextLen.get(m.id) ?? 0
+              if (text.length > prevLen) {
+                const delta = text.slice(prevLen)
+                emittedTextLen.set(m.id, text.length)
+                sawActivity = true
+                emittedAssistantOutput = true
+                if (activeTextId && lastAgentMsgId && lastAgentMsgId !== m.id) {
+                  closeText()
+                }
+                lastAgentMsgId = m.id
+                emitText(delta)
+              }
+            }
+          }
+
+          const handleSnapshot = (snap: MessagesPayload) => {
+            if (finished || closed) return
+            lastSnapshot = snap
+            if (snap.trajectoryId) lastTrajectoryId = snap.trajectoryId
+
+            const cmMax =
+              snap.contextMeter &&
+              typeof snap.contextMeter.maxTokens === "number" &&
+              Number.isFinite(snap.contextMeter.maxTokens) &&
+              snap.contextMeter.maxTokens > 0
+                ? snap.contextMeter.maxTokens
+                : 0
+            if (cmMax > 0 && cmMax !== lastObservedMaxTokens) {
+              lastObservedMaxTokens = cmMax
+              const cmUsed =
+                typeof snap.contextMeter?.usedTokens === "number" && Number.isFinite(snap.contextMeter.usedTokens)
+                  ? snap.contextMeter.usedTokens
+                  : undefined
+              opts.onContextMeterObserved?.({
+                modelId,
+                maxTokens: cmMax,
+                usedTokens: cmUsed,
+                cascadeId: activeCascadeId,
+                sessionID: sessionID || undefined,
+              })
+            }
+
+            if (snap.isBusy || snap.totalSteps > baselineTotalSteps || snap.totalMessages > baselineTotalMessages) {
+              sawActivity = true
+            }
+
+            if (
+              sessionID &&
+              snap.title &&
+              snap.title !== "(untitled)" &&
+              snap.title !== "Untitled" &&
+              snap.title !== lastNotifiedTitle
+            ) {
+              lastNotifiedTitle = snap.title
+              opts.sessionMap.update(sessionID, { title: snap.title, trajectoryId: lastTrajectoryId })
+              opts.onTitleDiscovered?.({ sessionID, cascadeId: activeCascadeId, title: snap.title })
+            }
+
+            for (const msg of snap.messages || []) {
+              processMessage(msg)
+            }
+            flushStreamTraffic()
+
+            // If a proceed prompt is open and iOS proceeded remotely, abort the local modal.
+            if (activeProceed && (!snap.canProceed || snap.isBusy)) {
+              const prevUri = activeProceed.uri
+              try {
+                activeProceed.abort.abort()
+              } catch {}
+              activeProceed = null
+              if (sessionID) {
+                opts.onInteractionCleared?.({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  previousKey: `proceed:${prevUri}`,
+                })
+              }
+            }
+
+            // Pending interaction lifecycle (native OpenCode question UI — always explicit user input).
+            const pi = snap.pendingInteraction
+            if (pi && isActionableInteraction(pi)) {
+              sawActivity = true
+              if (settleTimer) {
+                clearTimeout(settleTimer)
+                settleTimer = null
+              }
+              if (activeInteraction && activeInteraction.key !== pi.key) {
+                const prevKey = activeInteraction.key
+                try {
+                  activeInteraction.abort.abort()
+                } catch {}
+                activeInteraction = null
+                if (sessionID) {
+                  opts.onInteractionCleared?.({
+                    sessionID,
+                    cascadeId: activeCascadeId,
+                    previousKey: prevKey,
+                  })
+                }
+              }
+              if (!handledInteractionKeys.has(pi.key) && !activeInteraction && opts.handleInteraction && sessionID) {
+                const abort = new AbortController()
+                activeInteraction = { key: pi.key, abort }
+                opts.onInteractionPending?.({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  interaction: pi,
+                })
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  phase: "waiting",
+                  interactionType: pi.type,
+                  title: pi.title || pi.type,
+                  target: pi.target || undefined,
+                  detail: {
+                    stepIndex: pi.stepIndex,
+                    substepIndex: pi.substepIndex,
+                    ...(pi.riskLevel ? { riskLevel: pi.riskLevel } : {}),
+                    ...(pi.riskReason ? { riskReason: pi.riskReason } : {}),
+                    optionCount: pi.options.length,
+                  },
+                })
+                const runInteraction = () =>
+                  opts.handleInteraction!({
+                    sessionID,
+                    cascadeId: activeCascadeId,
+                    trajectoryId: pi.trajectoryId || lastTrajectoryId,
+                    interaction: pi,
+                    signal: abort.signal,
+                  })
+                void (opts.traffic ? opts.traffic.runWithSession(sessionID, runInteraction) : runInteraction())
+                  .then((res) => {
+                    if (activeInteraction?.key === pi.key) {
+                      activeInteraction = null
+                      opts.onInteractionCleared?.({
+                        sessionID,
+                        cascadeId: activeCascadeId,
+                        previousKey: pi.key,
+                      })
+                    }
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: res.cancelled ? "cancelled" : "resolved",
+                      interactionType: pi.type,
+                      title: pi.title || pi.type,
+                      target: pi.target || undefined,
+                      summary: res.summary,
+                    })
+                    if (finished || closed) return
+                    if (res.handled) {
+                      handledInteractionKeys.add(pi.key)
+                      void watcher?.refresh({ forceFull: true }).catch(() => {})
+                    }
+                  })
+                  .catch((err) => {
+                    if (activeInteraction?.key === pi.key) {
+                      activeInteraction = null
+                      opts.onInteractionCleared?.({
+                        sessionID,
+                        cascadeId: activeCascadeId,
+                        previousKey: pi.key,
+                      })
+                    }
+                    const errMsg = err instanceof Error ? err.message : String(err)
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: "error",
+                      interactionType: pi.type,
+                      title: pi.title || pi.type,
+                      target: pi.target || undefined,
+                      summary: `interaction error: ${oneLine(errMsg, 48)}`,
+                      isError: true,
+                    })
+                    opts.log?.(`interaction handler failed for ${activeCascadeId}: ${errMsg}`)
+                  })
+              }
+              return
+            }
+
+            // No pending interaction: if an older modal was open, iOS resolved it remotely — cancel modal!
+            if (activeInteraction) {
+              const prevKey = activeInteraction.key
+              try {
+                activeInteraction.abort.abort()
+              } catch {}
+              activeInteraction = null
+              if (sessionID) {
+                opts.onInteractionCleared?.({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  previousKey: prevKey,
+                })
+              }
+            }
+
+            if (snap.isBusy) {
+              if (settleTimer) {
+                clearTimeout(settleTimer)
+                settleTimer = null
+              }
+              return
+            }
+
+            if (sawActivity) {
+              scheduleSettle()
+            }
+          }
+
+          watcher = createWatcher(opts.client, activeCascadeId, {
+            limit: 50,
+            cwd: workspaceDir,
+            activePollMs,
+            idlePollMs,
+            preferWs,
+            onUpdate: handleSnapshot,
+            onDeleted: () => {
+              if (!finished && !closed) {
+                emitText("\n\n[agy] Session was deleted.")
+                finalize("deleted", lastSnapshot)
+              }
+            },
+            onError: (err) => {
+              opts.log?.(`watcher error for ${activeCascadeId}: ${err.message}`)
+            },
+          })
+
+          armStartTimer()
+          watcher.start()
+          // Trigger an immediate refresh to surface cached state right away.
+          void watcher.refresh().catch(() => {})
+        }
+
+        void (opts.traffic && sessionID ? opts.traffic.runWithSession(sessionID, runTurn) : runTurn())
+      },
+      cancel() {
+        if (!finished && activeCascadeId) {
+          const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
+          if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
+          else stopCall()
+        }
+        closed = true
+        finished = true
+        stopEverything()
+        if (onAbort) {
+          options.abortSignal?.removeEventListener("abort", onAbort)
+          onAbort = null
+        }
+      },
+    })
+
+    return { stream }
+  }
+}

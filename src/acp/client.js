@@ -1,0 +1,689 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { AcpSessionStore } from "./acp-state.js";
+import { AcpTransport } from "./acp-transport.js";
+import { GatewayError } from "./errors.js";
+import {
+  canonicalizePromptSlash,
+  normalizeModelsPayload,
+  normalizeSlashCommands,
+  parseAgyModelsOutput,
+  resolveCanonicalModel,
+} from "./normalize.js";
+import { canonicalizePath, redactText, resolveAgyBin, toWorkspaceUri } from "./url.js";
+
+const execFileAsync = promisify(execFile);
+const VALID_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{4,127}$/;
+
+/**
+ * Creates a strictly compliant Antigravity CLI client backed solely by the official
+ * `agy acp` (Agent Client Protocol, JSON-RPC 2.0 over stdio) server and official
+ * `agy models` / `agy conversations clean` CLI subcommands.
+ *
+ * Works identically in Node 20+ and Bun (pure ESM, zero external dependencies, no Bun.* APIs).
+ *
+ * @param {{
+ *   agyBin?: string,
+ *   cwd?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   processPerSession?: boolean,
+ *   sandbox?: boolean,
+ *   addDirs?: string[],
+ *   agent?: string,
+ *   logFile?: string,
+ *   disableTelemetry?: boolean,
+ *   clientName?: string,
+ *   clientVersion?: string,
+ *   requestTimeoutMs?: number,
+ *   spawnFn?: typeof import("node:child_process").spawn,
+ *   execFileFn?: (file: string, args: string[], opts?: Record<string, any>) => Promise<{ stdout: string, stderr: string }>,
+ *   onWireEvent?: (event: import("./acp-transport.js").AcpWireEvent) => void,
+ * }} [options]
+ */
+export function createAcpClient(options = {}) {
+  const env = options.env || process.env;
+  const agyBin = resolveAgyBin(options.agyBin, env);
+  const defaultCwd = canonicalizePath(options.cwd || process.cwd());
+  const execFileFn =
+    options.execFileFn ||
+    ((file, args, opts) => execFileAsync(file, args, { env, maxBuffer: 4 * 1024 * 1024, ...opts }));
+
+  const store = new AcpSessionStore();
+  /** @type {Map<string, Promise<any>>} */
+  const inFlightLoads = new Map();
+  /** @type {Map<string, string>} */
+  const knownCwdBySession = new Map();
+
+  let modelsFetchedFromCli = false;
+
+  const transport = new AcpTransport({
+    agyBin,
+    cwd: defaultCwd,
+    env,
+    processPerSession: Boolean(options.processPerSession),
+    sandbox: Boolean(options.sandbox),
+    addDirs: options.addDirs,
+    agent: options.agent,
+    logFile: options.logFile,
+    disableTelemetry: Boolean(options.disableTelemetry),
+    clientName: options.clientName || "opencode-agy-plugin",
+    clientVersion: options.clientVersion || "0.2.0",
+    requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
+    spawnFn: options.spawnFn,
+    onWireEvent: options.onWireEvent,
+    onNotification(method, params) {
+      if (method === "session/update" && params && typeof params === "object") {
+        store.applySessionUpdate(params.sessionId || "", params.update);
+      }
+    },
+    onServerRequest(id, method, params) {
+      const sessionId = typeof params?.sessionId === "string" ? params.sessionId : "";
+      if (method === "session/request_permission") {
+        const pi = store.registerPermissionRequest(sessionId, id, params);
+        if (!pi) {
+          transport.respondResult(id, { outcome: { outcome: "cancelled" } }, { method, sessionId });
+        }
+        return;
+      }
+      if (method === "elicitation/create") {
+        const pi = store.registerElicitationRequest(sessionId, id, params);
+        if (!pi) {
+          transport.respondResult(id, { action: "cancel" }, { method, sessionId });
+        }
+        return;
+      }
+      transport.respondError(id, -32601, `Unsupported client method: ${method}`, { method, sessionId });
+    },
+    onDisconnect(reason) {
+      store.markDisconnected(reason);
+    },
+  });
+
+  function resolveSessionCwd(cascadeId, explicitCwd) {
+    if (explicitCwd) return canonicalizePath(explicitCwd);
+    const live = store.sessions.get(cascadeId)?.cwd;
+    if (live) return live;
+    const known = knownCwdBySession.get(cascadeId);
+    if (known) return known;
+    return defaultCwd;
+  }
+
+  async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false } = {}) {
+    const existing = store.sessions.get(cascadeId);
+    if (existing?.loaded && (!forceReload || existing.isBusy)) {
+      return existing;
+    }
+
+    const activeLoad = inFlightLoads.get(cascadeId);
+    if (activeLoad) {
+      await activeLoad;
+      return store.sessions.get(cascadeId);
+    }
+
+    const targetCwd = resolveSessionCwd(cascadeId, cwd);
+    const loadPromise = (async () => {
+      store.beginSessionLoad(cascadeId, { cwd: targetCwd });
+      try {
+        const res = await transport.request(
+          "session/load",
+          {
+            sessionId: cascadeId,
+            cwd: targetCwd,
+            mcpServers: [],
+          },
+          { timeoutMs: 60_000 }
+        );
+        knownCwdBySession.set(cascadeId, targetCwd);
+        return store.finishSessionLoad(cascadeId, res);
+      } catch (err) {
+        store.failSessionLoad(cascadeId);
+        throw err;
+      } finally {
+        inFlightLoads.delete(cascadeId);
+      }
+    })();
+
+    inFlightLoads.set(cascadeId, loadPromise);
+    return loadPromise;
+  }
+
+  function startPromptTurn(cascadeId, promptText) {
+    store.recordUserPrompt(cascadeId, promptText);
+    const turnPromise = transport
+      .request(
+        "session/prompt",
+        {
+          sessionId: cascadeId,
+          prompt: [{ type: "text", text: promptText }],
+        },
+        { timeoutMs: null }
+      )
+      .then((res) => {
+        store.finishPromptTurn(cascadeId, {
+          stopReason: res?.stopReason || "end_turn",
+          usage: res?.usage || null,
+        });
+        return res;
+      })
+      .catch((err) => {
+        store.finishPromptTurn(cascadeId, { error: err });
+        throw err;
+      });
+
+    // Prevent unhandled rejection when caller uses watcher-driven streaming
+    turnPromise.catch(() => {});
+    return turnPromise;
+  }
+
+  async function getStatus() {
+    const init = await transport.ensureConnected();
+    const summary = store.getSummaryCounts();
+    return {
+      status: "connected",
+      transport: "acp",
+      agyBin,
+      gateway: {
+        name: init.agentInfo?.name || "Antigravity ACP Server",
+        version: init.agentInfo?.version || "",
+      },
+      upstream: {
+        isHealthy: true,
+        connected: true,
+        protocolVersion: init.protocolVersion,
+        agentName: init.agentInfo?.name || "Antigravity ACP Server",
+        agentVersion: init.agentInfo?.version || "",
+        tier: store.tier,
+        authMethods: init.authMethods || [],
+      },
+      summary,
+      unifiedCursorCascadeId: null,
+      raw: init,
+    };
+  }
+
+  async function listSessions(opts = {}) {
+    const params = {};
+    if (opts.cwd) {
+      params.cwd = canonicalizePath(opts.cwd);
+    }
+    const res = await transport.request("session/list", params);
+    const rawList = Array.isArray(res?.sessions) ? res.sessions : [];
+    const sessions = rawList
+      .filter((s) => s && typeof s.sessionId === "string" && s.sessionId.trim())
+      .map((s) => {
+        if (s.cwd) knownCwdBySession.set(s.sessionId, canonicalizePath(s.cwd));
+        const existing = store.sessions.get(s.sessionId);
+        if (existing) {
+          if (s.cwd && !existing.cwd) existing.cwd = canonicalizePath(s.cwd);
+          if (s.title && existing.title === "Untitled") existing.title = s.title;
+        }
+        return store.toSessionSummary(s);
+      });
+
+    sessions.sort((a, b) => String(b.lastModifiedTime || "").localeCompare(String(a.lastModifiedTime || "")));
+    return sessions;
+  }
+
+  async function getMessages(cascadeId, opts = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    await ensureSessionLoaded(cascadeId, { cwd: opts.cwd, forceReload: Boolean(opts.forceReload) });
+    const snap = store.getSnapshot(cascadeId, { limit: opts.limit });
+    if (!snap) {
+      throw new GatewayError(`Session not found: ${cascadeId}`, { code: "not_found", status: 404, cascadeId });
+    }
+    return snap;
+  }
+
+  async function getSlashCommands() {
+    return normalizeSlashCommands(store.availableCommands);
+  }
+
+  async function getSlashCommandMap() {
+    const cmds = await getSlashCommands();
+    const map = new Map();
+    for (const c of cmds) {
+      if (c.name) map.set(c.name.toLowerCase(), c);
+    }
+    return map;
+  }
+
+  async function getModels(opts = {}) {
+    if (!opts.force && store.availableModels.length > 0) {
+      return normalizeModelsPayload({
+        models: store.availableModels,
+        defaults: {},
+        desktopActiveModel: store.defaultModelId,
+        desktopActiveModelName: store.defaultModelName,
+      });
+    }
+
+    if (opts.force || !modelsFetchedFromCli) {
+      try {
+        const { stdout } = await execFileFn(agyBin, ["models"], { timeout: 15_000 });
+        const parsed = parseAgyModelsOutput(stdout);
+        if (parsed.length > 0) {
+          store.availableModels = parsed;
+          modelsFetchedFromCli = true;
+        }
+      } catch (err) {
+        if (store.availableModels.length === 0) {
+          throw new GatewayError(
+            `Failed to list models via \`${agyBin} models\`: ${redactText(err?.message || String(err))}`,
+            { code: "unreachable", cause: err }
+          );
+        }
+      }
+    }
+
+    return normalizeModelsPayload({
+      models: store.availableModels,
+      defaults: {},
+      desktopActiveModel: store.defaultModelId,
+      desktopActiveModelName: store.defaultModelName,
+    });
+  }
+
+  async function resolveModel(query, opts = {}) {
+    const { models } = await getModels({ force: opts.force });
+    return resolveCanonicalModel(query, models);
+  }
+
+  async function getModes() {
+    if (store.availableModes.length > 0) {
+      return [...store.availableModes];
+    }
+    return [
+      { id: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
+      { id: "accept-edits", name: "Accept edits", description: "Approve file edits in the workspace without asking." },
+      { id: "auto", name: "Auto", description: "Approve edits and safe commands; ask before irreversible actions." },
+      { id: "plan", name: "Plan", description: "Plan carefully before executing a task." },
+    ];
+  }
+
+  async function setMode(cascadeId, modeId) {
+    if (!cascadeId || !modeId) {
+      throw new GatewayError("cascadeId and modeId are required", { code: "invalid_params" });
+    }
+    await ensureSessionLoaded(cascadeId);
+    await transport.request("session/set_mode", { sessionId: cascadeId, modeId });
+    const sess = store.sessions.get(cascadeId);
+    if (sess) {
+      sess.currentModeId = modeId;
+      store._emitUpdate(cascadeId);
+    }
+    return { cascadeId, modeId };
+  }
+
+  async function setModel(cascadeId, modelId) {
+    if (!cascadeId || !modelId) {
+      throw new GatewayError("cascadeId and modelId are required", { code: "invalid_params" });
+    }
+    await ensureSessionLoaded(cascadeId);
+    await transport.request("session/set_model", { sessionId: cascadeId, modelId });
+    const sess = store.sessions.get(cascadeId);
+    if (sess) {
+      sess.currentModelId = modelId;
+      store._emitUpdate(cascadeId);
+    }
+    return { cascadeId, modelId };
+  }
+
+  async function setConfigOption(cascadeId, configId, value) {
+    if (!cascadeId || !configId) {
+      throw new GatewayError("cascadeId and configId are required", { code: "invalid_params" });
+    }
+    await ensureSessionLoaded(cascadeId);
+    const res = await transport.request("session/set_config_option", {
+      sessionId: cascadeId,
+      configId,
+      value,
+    });
+    if (Array.isArray(res?.configOptions)) {
+      store.applySessionUpdate(cascadeId, {
+        sessionUpdate: "config_option_update",
+        configOptions: res.configOptions,
+      });
+    }
+    return res;
+  }
+
+  async function createSession({ workspaceDir, prompt = "", model, mode, waitForCompletion = false } = {}) {
+    const canonicalDir = canonicalizePath(workspaceDir || defaultCwd);
+    const workspaceUri = toWorkspaceUri(canonicalDir);
+    const trimmedPrompt = String(prompt ?? "").trim();
+
+    const created = await transport.request("session/new", {
+      cwd: canonicalDir,
+      mcpServers: [],
+    });
+
+    const sessionId = String(created?.sessionId || "").trim();
+    if (!sessionId) {
+      throw new GatewayError("agy acp session/new did not return a sessionId", { code: "rpc_error" });
+    }
+
+    knownCwdBySession.set(sessionId, canonicalDir);
+    store.applySessionCreated(sessionId, { cwd: canonicalDir }, created);
+
+    if (mode && String(mode).trim()) {
+      try {
+        await setMode(sessionId, String(mode).trim());
+      } catch (err) {
+        err.cascadeId = sessionId;
+        throw err;
+      }
+    }
+
+    const explicitModel = model && String(model).trim() && String(model).trim() !== "default" ? String(model).trim() : null;
+    if (explicitModel) {
+      try {
+        await setModel(sessionId, explicitModel);
+      } catch (err) {
+        err.cascadeId = sessionId;
+        throw err;
+      }
+    }
+
+    const slashMap = trimmedPrompt.startsWith("/") ? await getSlashCommandMap() : null;
+    const built = canonicalizePromptSlash(trimmedPrompt, slashMap);
+
+    let turnPromise = null;
+    if (built.text) {
+      turnPromise = startPromptTurn(sessionId, built.text);
+      if (waitForCompletion) {
+        await turnPromise;
+      }
+    }
+
+    return {
+      cascadeId: sessionId,
+      trajectoryId: sessionId,
+      workspaceUri,
+      model: explicitModel,
+      mode: store.sessions.get(sessionId)?.currentModeId || "default",
+      isSlash: built.isSlash,
+      display: built.display,
+      clientMessageId: `acp-${Date.now().toString(36)}`,
+      ...(turnPromise ? { turnPromise } : {}),
+    };
+  }
+
+  async function sendMessage({ cascadeId, text, model, cwd, waitForCompletion = false } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    const sess = await ensureSessionLoaded(cascadeId, { cwd });
+    const wasBusy = Boolean(sess?.isBusy);
+
+    const explicitModel = model && String(model).trim() && String(model).trim() !== "default" ? String(model).trim() : null;
+    if (explicitModel && explicitModel !== sess?.currentModelId) {
+      await setModel(cascadeId, explicitModel);
+    }
+
+    const rawText = String(text ?? "");
+    const slashMap = rawText.trim().startsWith("/") ? await getSlashCommandMap() : null;
+    const built = canonicalizePromptSlash(rawText, slashMap);
+
+    const turnPromise = startPromptTurn(cascadeId, built.text);
+    if (waitForCompletion) {
+      await turnPromise;
+    }
+
+    return {
+      cascadeId,
+      queued: wasBusy,
+      deliveryStrategy: null,
+      model: explicitModel,
+      isSlash: built.isSlash,
+      display: built.display,
+      items: [],
+      clientMessageId: `acp-${Date.now().toString(36)}`,
+      turnPromise,
+    };
+  }
+
+  async function submitInteraction({
+    cascadeId,
+    interaction,
+    optionId,
+    allow,
+    writeInResponse = "",
+    skipped = false,
+    questionResponses,
+  } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+
+    const pending = store.takePendingPermission(cascadeId, {
+      rpcRequestId: interaction?.rpcRequestId,
+      key: interaction?.key,
+    });
+
+    if (!pending) {
+      return { ok: true, alreadyResolved: true };
+    }
+
+    if (pending.kind === "elicitation") {
+      if (skipped) {
+        transport.respondResult(
+          pending.rpcRequestId,
+          { action: "cancel" },
+          { method: "elicitation/create", sessionId: cascadeId }
+        );
+        return { ok: true };
+      }
+
+      const content = {};
+      const fields = pending.interaction?.elicitationFields || [];
+      if (Array.isArray(questionResponses) && fields.length > 0) {
+        for (let i = 0; i < fields.length; i++) {
+          const resp = questionResponses[i];
+          if (!resp || resp.skipped) continue;
+          const val = resp.writeInResponse || resp.selectedOptionIds?.[0] || "";
+          if (val) content[fields[i]] = val;
+        }
+      } else if (writeInResponse) {
+        content[fields[0] || "response"] = writeInResponse;
+      }
+
+      transport.respondResult(
+        pending.rpcRequestId,
+        { action: "accept", content },
+        { method: "elicitation/create", sessionId: cascadeId }
+      );
+      return { ok: true };
+    }
+
+    // Standard ACP `session/request_permission` response
+    if (skipped) {
+      transport.respondResult(
+        pending.rpcRequestId,
+        { outcome: { outcome: "cancelled" } },
+        { method: "session/request_permission", sessionId: cascadeId }
+      );
+      return { ok: true };
+    }
+
+    const opts = pending.interaction?.options || [];
+    let chosenId = "";
+
+    if (optionId && opts.some((o) => o.id === optionId)) {
+      chosenId = String(optionId);
+    } else if (allow === true) {
+      chosenId = opts.find((o) => !o.isDeny)?.id || opts[0]?.id || "";
+    } else if (allow === false) {
+      chosenId = opts.find((o) => o.isDeny)?.id || "";
+    }
+
+    const result = chosenId
+      ? { outcome: { outcome: "selected", optionId: chosenId } }
+      : { outcome: { outcome: "cancelled" } };
+
+    transport.respondResult(pending.rpcRequestId, result, {
+      method: "session/request_permission",
+      sessionId: cascadeId,
+    });
+    return { ok: true };
+  }
+
+  async function proceedPlan({ cascadeId, proceedArtifactUri = "", model } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    // In ACP, plan execution proceeds via an explicit user message (and exiting plan mode if active).
+    const sess = store.sessions.get(cascadeId);
+    if (sess?.currentModeId === "plan") {
+      try {
+        await setMode(cascadeId, "default");
+      } catch {
+        // non-fatal
+      }
+    }
+    const res = await sendMessage({
+      cascadeId,
+      text: "Proceed with the plan.",
+      model,
+    });
+    return {
+      cascadeId,
+      proceedArtifactUri,
+      clientMessageId: res.clientMessageId,
+    };
+  }
+
+  async function stopCascade(cascadeId) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    const sess = store.sessions.get(cascadeId);
+    const wasBusy = Boolean(sess?.isBusy || (sess?.pendingPermissions?.length || 0) > 0);
+
+    // Cancel any open server permission requests cleanly first
+    const drained = store.drainPendingPermissions(cascadeId);
+    for (const entry of drained) {
+      try {
+        if (entry.kind === "elicitation") {
+          transport.respondResult(
+            entry.rpcRequestId,
+            { action: "cancel" },
+            { method: "elicitation/create", sessionId: cascadeId }
+          );
+        } else {
+          transport.respondResult(
+            entry.rpcRequestId,
+            { outcome: { outcome: "cancelled" } },
+            { method: "session/request_permission", sessionId: cascadeId }
+          );
+        }
+      } catch {
+        // ignore write errors if process already exited
+      }
+    }
+
+    if (transport.isConnected()) {
+      try {
+        await transport.notify("session/cancel", { sessionId: cascadeId });
+      } catch {
+        // ignore if already disconnected
+      }
+    }
+
+    const state = store.getSnapshot(cascadeId);
+    return {
+      stoppedConversationIds: wasBusy ? [cascadeId] : [],
+      state,
+    };
+  }
+
+  async function closeSession(cascadeId) {
+    if (!cascadeId) return { cascadeId, closed: false };
+    const sess = store.sessions.get(cascadeId);
+    if (sess?.loaded && transport.isConnected()) {
+      try {
+        await transport.request("session/close", { sessionId: cascadeId }, { timeoutMs: 5_000 });
+      } catch {
+        // ignore if already closed
+      }
+    }
+    store.markSessionClosed(cascadeId);
+    return { cascadeId, closed: true };
+  }
+
+  async function deleteSession(cascadeId) {
+    if (!cascadeId || !VALID_SESSION_ID_RE.test(String(cascadeId))) {
+      throw new GatewayError(`Invalid session ID for deletion: "${cascadeId}"`, {
+        code: "invalid_params",
+        cascadeId: cascadeId || null,
+      });
+    }
+
+    await stopCascade(cascadeId).catch(() => {});
+    await closeSession(cascadeId).catch(() => {});
+
+    try {
+      await execFileFn(agyBin, ["conversations", "clean", "--yes", cascadeId], { timeout: 15_000 });
+    } catch (err) {
+      throw new GatewayError(
+        `Failed to delete conversation via \`${agyBin} conversations clean\`: ${redactText(err?.message || String(err))}`,
+        { code: "rpc_error", cascadeId, cause: err }
+      );
+    }
+
+    knownCwdBySession.delete(cascadeId);
+    store.markSessionDeleted(cascadeId, "deleted via agy conversations clean");
+    return { cascadeId, deleted: true };
+  }
+
+  function subscribeSession(cascadeId, listener) {
+    return store.subscribe(cascadeId, listener);
+  }
+
+  function getCachedSnapshot(cascadeId, opts = {}) {
+    return store.getSnapshot(cascadeId, opts);
+  }
+
+  function isConnected() {
+    return transport.isConnected();
+  }
+
+  async function close() {
+    await transport.close();
+  }
+
+  return {
+    agyBin,
+    transport: "acp",
+    isConnected,
+    getStatus,
+    listSessions,
+    getMessages,
+    getCachedSnapshot,
+    getModels,
+    resolveModel,
+    getModes,
+    setMode,
+    setModel,
+    setConfigOption,
+    getSlashCommands,
+    getSlashCommandMap,
+    createSession,
+    sendMessage,
+    submitInteraction,
+    proceedPlan,
+    stopCascade,
+    closeSession,
+    deleteSession,
+    subscribeSession,
+    close,
+    dispose: close,
+  };
+}
+
+/**
+ * Compatibility alias for `createAcpClient`.
+ * Existing consumers importing `createGatewayClient` seamlessly run on official `agy acp`.
+ */
+export const createGatewayClient = createAcpClient;

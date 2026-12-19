@@ -1,0 +1,34 @@
+export { AcpSessionStore, normalizeAcpModelEntry } from "./acp-state.js";
+export { AcpTransport, buildAcpSpawnArgs } from "./acp-transport.js";
+export { createAcpClient, createGatewayClient } from "./client.js";
+export { AcpError, GatewayError, classifyAcpError } from "./errors.js";
+export {
+  INTERACTION_TYPES,
+  canonicalizePromptSlash,
+  formatAge,
+  interactionDedupKey,
+  isActionableInteraction,
+  mergeIncrementalMessages,
+  normalizeMessage,
+  normalizeMessagesPayload,
+  normalizeModelsPayload,
+  normalizePendingInteraction,
+  normalizeResolvedStatus,
+  normalizeSessionSummary,
+  normalizeSlashCommands,
+  parseAgyModelsOutput,
+  resolveCanonicalModel,
+  truncateText,
+} from "./normalize.js";
+export {
+  DEFAULT_AGY_BIN,
+  basenameFromUri,
+  canonicalizePath,
+  cwdMatchRank,
+  cwdMatches,
+  fileUriToPath,
+  redactText,
+  resolveAgyBin,
+  toWorkspaceUri,
+} from "./url.js";
+export { createCascadeWatcher } from "./watcher.js";
