@@ -1,3 +1,4 @@
+import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { Model, Plugin, Provider, type Plugin as PluginAPI } from "@opencode/plugin"
 import { GatewayError, canonicalizePath, type ModelRecord, type SlashCommand } from "./acp/index.js"
 import {
@@ -11,6 +12,7 @@ import {
   handleAgyProceed,
   type OpenCodeInteractionHost,
 } from "./interactions.ts"
+import { isValidAgyPermissionRule, persistAgyPermissionAllowRule } from "./permissions.ts"
 import {
   AGY_AISDK_PACKAGE,
   AGY_AISDK_PACKAGE_NAME,
@@ -20,6 +22,7 @@ import {
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
   normalizeAcpMode,
+  type AgyProviderSdk,
 } from "./provider.ts"
 import {
   AgyRpc,
@@ -116,6 +119,91 @@ function createInteractionHost(ctx: Parameters<PluginAPI.Plugin["setup"]>[0]): O
 }
 
 const DEFAULT_FALLBACK_CONTEXT_TOKENS = 512_000
+const LIVE_SDK_REGISTRY_KEY = Symbol.for("opencode-agy-plugin:live-sdk-registry:v1")
+
+interface LiveSdkRegistry {
+  byDir: Map<string, AgyProviderSdk>
+  latest: AgyProviderSdk | null
+}
+
+function getLiveSdkRegistry(): LiveSdkRegistry {
+  const g = globalThis as Record<PropertyKey, unknown>
+  const existing = g[LIVE_SDK_REGISTRY_KEY] as LiveSdkRegistry | undefined
+  if (existing && existing.byDir instanceof Map) return existing
+  const created: LiveSdkRegistry = { byDir: new Map(), latest: null }
+  g[LIVE_SDK_REGISTRY_KEY] = created
+  return created
+}
+
+function getHeaderCI(headers: Record<string, string | undefined> | undefined, name: string): string {
+  if (!headers) return ""
+  const target = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === "string") return v.trim()
+  }
+  return ""
+}
+
+/**
+ * Registers a live `AgyProviderSdk` for `workspaceDir` in the process-wide registry and returns
+ * a delegating proxy + unregister function.
+ *
+ * OpenCode caches `aisdk` SDK and `LanguageModelV3` instances across `/reload` (even when Bun
+ * reloads the plugin module) and across workspace lifecycles. Delegating through this registry
+ * ensures cached handles always route to the currently live plugin instance's ACP client instead
+ * of failing with `"ACP client has been closed"`, while disposed clients remain cleanly closed.
+ */
+export function registerLiveAgySdk(
+  workspaceDir: string,
+  sdk: AgyProviderSdk,
+): { proxy: AgyProviderSdk; unregister: () => void } {
+  const canonicalDir = canonicalizePath(workspaceDir)
+  const registry = getLiveSdkRegistry()
+  registry.byDir.set(canonicalDir, sdk)
+  registry.latest = sdk
+
+  const resolveLiveSdk = (workspaceHeader?: string): AgyProviderSdk => {
+    if (workspaceHeader) {
+      const byHeader = registry.byDir.get(canonicalizePath(workspaceHeader))
+      if (byHeader) return byHeader
+    }
+    return registry.byDir.get(canonicalDir) ?? registry.latest ?? sdk
+  }
+
+  const makeLiveModel = (modelId: string): LanguageModelV3 => ({
+    specificationVersion: "v3",
+    provider: AGY_PROVIDER_ID,
+    modelId,
+    supportedUrls: {},
+    doGenerate(options) {
+      const ws = getHeaderCI(options.headers, "x-agy-workspace")
+      return resolveLiveSdk(ws).languageModel(modelId).doGenerate(options)
+    },
+    doStream(options) {
+      const ws = getHeaderCI(options.headers, "x-agy-workspace")
+      return resolveLiveSdk(ws).languageModel(modelId).doStream(options)
+    },
+  })
+
+  const proxy: AgyProviderSdk = {
+    languageModel: makeLiveModel,
+    chat: makeLiveModel,
+    abortSessionTurn(sessionID: string): boolean {
+      return resolveLiveSdk().abortSessionTurn(sessionID)
+    },
+  }
+
+  const unregister = () => {
+    if (registry.byDir.get(canonicalDir) === sdk) {
+      registry.byDir.delete(canonicalDir)
+    }
+    if (registry.latest === sdk) {
+      registry.latest = registry.byDir.values().next().value ?? null
+    }
+  }
+
+  return { proxy, unregister }
+}
 
 export function resolveModelContextLimit(
   modelId: string,
@@ -468,6 +556,9 @@ export default Plugin.define({
         },
       }
 
+      const { proxy: liveSdkProxy, unregister: unregisterLiveSdk } = registerLiveAgySdk(defaultDir, sdk)
+      cleanups.push(unregisterLiveSdk)
+
       const sdkHook = await ctx.aisdk.hook(
         "sdk",
         (event) => {
@@ -476,12 +567,23 @@ export default Plugin.define({
             event.package === AGY_AISDK_PACKAGE ||
             String(event.model.providerID) === AGY_PROVIDER_ID
           ) {
-            event.sdk = sdk
+            event.sdk = liveSdkProxy
           }
         },
         { providerID },
       )
       cleanups.push(() => sdkHook.dispose())
+
+      const languageHook = await ctx.aisdk.hook(
+        "language",
+        (event) => {
+          if (String(event.model.providerID) === AGY_PROVIDER_ID) {
+            event.language = liveSdkProxy.languageModel(String(event.model.id))
+          }
+        },
+        { providerID },
+      )
+      cleanups.push(() => languageHook.dispose())
 
       const providerReg = await ctx.provider.transform((editor) => {
         const currentModels = buildProviderModels(providerID, gatewayModels, {
@@ -509,6 +611,35 @@ export default Plugin.define({
         providerTransformReady = false
         return providerReg.dispose()
       })
+
+      // Forward OpenCode turn interrupts immediately to the active provider stream & `agy acp`
+      // (`session/cancel` + cancelling any open permission request) instead of waiting for lazy stream GC.
+      if (typeof ctx.event?.subscribe === "function") {
+        const interruptSubAbort = new AbortController()
+        cleanups.push(() => interruptSubAbort.abort())
+        void (async () => {
+          try {
+            const stream = ctx.event.subscribe({
+              types: ["session.execution.interrupted"],
+              signal: interruptSubAbort.signal,
+            })
+            for await (const event of stream) {
+              if (interruptSubAbort.signal.aborted) break
+              if (event.type !== "session.execution.interrupted") continue
+              const sid = String((event.data as { sessionID?: unknown } | undefined)?.sessionID || "")
+              if (!sid) continue
+              const abortedActive = sdk.abortSessionTurn(sid)
+              const bound = sessionMap.getBySession(sid)
+              if (!abortedActive && bound?.cascadeId) {
+                const stopCall = () => void client.stopCascade(bound.cascadeId).catch(() => {})
+                traffic.runWithSession(sid, stopCall)
+              }
+            }
+          } catch {
+            // Normal abort on plugin disposal or transient stream end
+          }
+        })()
+      }
 
       // ---------- 2. Session hooks (`context`, `model.request`, `title`, `compaction`) ----------
       const contextHook = await ctx.session.hook(
@@ -763,6 +894,7 @@ export default Plugin.define({
             target?: string
             writeInResponse?: string
             skipped?: boolean
+            persistAllowRule?: string
             questionResponses?: Array<{
               selectedOptionIds: string[]
               writeInResponse: string
@@ -770,6 +902,17 @@ export default Plugin.define({
             }>
           }
           try {
+            const persistRule = req.persistAllowRule?.trim()
+            if (persistRule) {
+              if (!isValidAgyPermissionRule(persistRule)) {
+                return rpcCtx.error(
+                  "invalid_input",
+                  `Invalid permission rule "${persistRule}"`,
+                  { code: "invalid_input" },
+                )
+              }
+              persistAgyPermissionAllowRule(persistRule)
+            }
             const trajectoryId =
               req.trajectoryId ||
               trajectoryIdByCascade.get(req.cascadeId) ||
@@ -789,6 +932,9 @@ export default Plugin.define({
               questionResponses: req.questionResponses,
               source: "opencode-agy-plugin",
             })
+            if (persistRule) {
+              client.scheduleSettingsReload?.()
+            }
             return { ok: true }
           } catch (err) {
             const mapped = mapGatewayError(err)

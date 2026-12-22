@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { GatewayError, classifyAcpError } from "./errors.js";
-import { redactText, resolveAgyBin } from "./url.js";
+import { redactText, resolveAgyBin, sanitizeAcpChildEnv } from "./url.js";
 
 const CLIENT_INFO_VERSION = "0.2.0";
 
@@ -187,7 +187,7 @@ export class AcpTransport {
     try {
       child = this.spawnFn(this.agyBin, this.spawnArgs, {
         cwd: this.cwd,
-        env: this.env,
+        env: sanitizeAcpChildEnv(this.env),
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (err) {
@@ -635,6 +635,20 @@ export class AcpTransport {
       return { skipPermissions: next, restarted: true };
     }
     return { skipPermissions: next, restarted: false };
+  }
+
+  /**
+   * Restarts the single owned `agy acp` subprocess using the current spawn flags
+   * (e.g. after updating `~/.gemini/antigravity-cli/settings.json`).
+   *
+   * @param {string} [reason]
+   */
+  async restart(reason = "Restarting agy acp") {
+    if (this.closed) return;
+    if (this.proc && !this.proc.killed) {
+      await this._stopChildProcess(reason);
+    }
+    await this.ensureConnected();
   }
 
   /**

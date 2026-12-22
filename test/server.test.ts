@@ -4,6 +4,8 @@ import {
   sanitizeInteractionForRpc,
   sanitizeStatusForRpc,
 } from "../src/gateway.ts"
+import { registerLiveAgySdk } from "../src/index.ts"
+import type { AgyProviderSdk } from "../src/provider.ts"
 
 describe("opencode-agy-plugin server DTO sanitization", () => {
   test("sanitizeStatusForRpc normalizes gateway status and counts", () => {
@@ -126,5 +128,65 @@ describe("filterAndSortSessions", () => {
     expect(filterAndSortSessions(sessions, "/tmp/repo-a", { scope: "all", query: "other" }).map((s) => s.id)).toEqual([
       "s2",
     ])
+  })
+})
+
+describe("registerLiveAgySdk", () => {
+  test("routes cached SDK and LanguageModel instances to the newly registered SDK after /reload", async () => {
+    const calls: string[] = []
+    const makeStubSdk = (tag: string): AgyProviderSdk => {
+      const makeModel = (modelId: string) =>
+        ({
+          specificationVersion: "v3" as const,
+          provider: "agy",
+          modelId,
+          supportedUrls: {},
+          async doGenerate() {
+            calls.push(`generate:${tag}:${modelId}`)
+            return {} as any
+          },
+          async doStream() {
+            calls.push(`stream:${tag}:${modelId}`)
+            return { stream: new ReadableStream() } as any
+          },
+        }) as any
+      return {
+        languageModel: makeModel,
+        chat: makeModel,
+        abortSessionTurn: (sid) => {
+          calls.push(`abort:${tag}:${sid}`)
+          return true
+        },
+      }
+    }
+
+    const reg1 = registerLiveAgySdk("/tmp/reload-test-ws", makeStubSdk("v1"))
+    // Simulate OpenCode caching BOTH the sdk proxy and a LanguageModelV3 handle before /reload
+    const cachedModel = reg1.proxy.languageModel("default")
+    await cachedModel.doStream({ prompt: [], headers: { "x-agy-workspace": "/tmp/reload-test-ws" } } as any)
+    expect(calls).toEqual(["stream:v1:default"])
+
+    // Simulate /reload: v1 unregisters and v2 registers for the same workspace
+    reg1.unregister()
+    const reg2 = registerLiveAgySdk("/tmp/reload-test-ws", makeStubSdk("v2"))
+    try {
+      // Cached LanguageModelV3 handle from v1 automatically routes to live v2!
+      await cachedModel.doStream({ prompt: [], headers: { "x-agy-workspace": "/tmp/reload-test-ws" } } as any)
+      await reg1.proxy.languageModel("gemini-4-neon-high").doGenerate({ prompt: [], headers: {} } as any)
+      reg1.proxy.abortSessionTurn("ses_1")
+      expect(calls).toEqual([
+        "stream:v1:default",
+        "stream:v2:default",
+        "generate:v2:gemini-4-neon-high",
+        "abort:v2:ses_1",
+      ])
+
+      // Overlapping unregister of v1 must NOT evict v2
+      reg1.unregister()
+      await cachedModel.doStream({ prompt: [], headers: {} } as any)
+      expect(calls[calls.length - 1]).toBe("stream:v2:default")
+    } finally {
+      reg2.unregister()
+    }
   })
 })

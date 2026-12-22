@@ -131,6 +131,9 @@ function inferPermissionType(toolCall) {
   if (kind === "edit" || name.includes("edit") || name.includes("write")) {
     return "edit_file";
   }
+  if (kind === "read" || name === "read_file" || name === "view_file") {
+    return "read_file";
+  }
   if (kind === "fetch" || name.includes("url") || name.includes("web")) {
     return "fetch_url";
   }
@@ -187,7 +190,9 @@ function mapAcpPermissionToInteraction(sessionId, rpcRequestId, stepIndex, param
       ? "Allow running command?"
       : type === "edit_file"
         ? `Allow editing ${target ? path.basename(target) : "file"}?`
-        : `Allow ${toolName}?`;
+        : type === "read_file"
+          ? `Allow reading ${target ? path.basename(target) : "file"}?`
+          : `Allow ${toolName}?`;
 
   const description =
     typeof toolCall?.title === "string" && toolCall.title.trim() && toolCall.title.trim() !== target
@@ -203,6 +208,7 @@ function mapAcpPermissionToInteraction(sessionId, rpcRequestId, stepIndex, param
       title,
       description,
       target,
+      toolName,
       toolArguments,
       options,
       defaultOptionId: defaultOpt?.id || "",

@@ -20,6 +20,7 @@ const PICKER_NEW_VALUE = "__agy_new__"
 const TRAFFIC_PANEL_NAME = "agy.traffic"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
 const APPROVAL_SKIP_VALUE = "__agy_skip__"
+const APPROVAL_PERSIST_VALUE = "__agy_persist__"
 const SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"])
 const SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"])
 const SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"])
@@ -540,6 +541,36 @@ export default Plugin.define({
       hydrationTimers.add(timer)
     }
 
+    const syncFormCleared = (sessionID: string) => {
+      if (!sessionID) return
+      const runSync = () => {
+        context.data.session.form.invalidate(sessionID)
+        void context.data.session.form.sync(sessionID).catch(() => {})
+      }
+      runSync()
+      const timer = setTimeout(() => {
+        hydrationTimers.delete(timer)
+        runSync()
+      }, 350)
+      timer.unref?.()
+      hydrationTimers.add(timer)
+    }
+
+    const cancelStaleFormsAndSync = async (sessionID: string) => {
+      if (!sessionID) return
+      const forms = context.data.session.form.list(sessionID) ?? []
+      await Promise.allSettled(
+        forms.map((form) =>
+          context.data.session.form.cancel({
+            sessionID,
+            formID: form.id,
+            message: "Resolved directly via Antigravity",
+          }),
+        ),
+      )
+      syncFormCleared(sessionID)
+    }
+
     const answerOpenCodeForm = async (
       sessionID: string,
       form: NonNullable<ReturnType<typeof context.data.session.form.list>>[number],
@@ -610,7 +641,10 @@ export default Plugin.define({
       cascadeId: string,
       pi: RpcPendingInteraction,
     ): Promise<boolean> => {
-      const title = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`
+      const title =
+        pi.type === "run_command"
+          ? "Run this command?"
+          : pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`
       const risk = [pi.riskLevel?.trim(), pi.riskReason?.trim()].filter(Boolean).join(" · ")
       const summaryLine = [risk ? `[${risk}]` : "", pi.target?.trim(), pi.description?.trim()]
         .filter(Boolean)
@@ -624,32 +658,75 @@ export default Plugin.define({
               { id: "5", text: "Deny", isDeny: true, scope: 0 },
             ]
 
-      const options: Array<{ title: string; value: string; description?: string; category?: string }> =
-        rawOptions.map((opt) => {
+      const allowOpts = rawOptions.filter((o) => !o.isDeny)
+      const denyOpts = rawOptions.filter((o) => o.isDeny)
+      const isStandardTwoChoice =
+        rawOptions.length === 2 &&
+        allowOpts.length === 1 &&
+        denyOpts.length === 1 &&
+        rawOptions.every((o) => (o.scope ?? (o.isDeny ? 0 : 1)) <= 1)
+
+      const options: Array<{ title: string; value: string; description?: string; category?: string }> = []
+      const category = summaryLine ? truncate(summaryLine, 72) : undefined
+
+      if (isStandardTwoChoice) {
+        const allowOpt = allowOpts[0]!
+        const denyOpt = denyOpts[0]!
+        const allowTitle =
+          pi.type === "run_command"
+            ? "Yes, run command"
+            : pi.type === "edit_file"
+              ? "Yes, allow edit"
+              : pi.type === "read_file"
+                ? "Yes, allow reading"
+                : pi.type === "fetch_url"
+                  ? "Yes, allow URL"
+                  : "Yes, allow"
+        options.push({
+          title: allowTitle,
+          value: `opt:${allowOpt.id}`,
+          description: "Allow once",
+          category,
+        })
+        if (pi.persistRule) {
+          options.push({
+            title: pi.persistRule.label,
+            value: APPROVAL_PERSIST_VALUE,
+            description: pi.persistRule.description,
+            category,
+          })
+        }
+        options.push({
+          title: "No, cancel",
+          value: `opt:${denyOpt.id}`,
+          description: "Deny",
+          category,
+        })
+      } else {
+        for (const opt of rawOptions) {
           const hints: string[] = []
           if (opt.id === pi.defaultOptionId) hints.push("Default")
           if (opt.isDeny) hints.push("Deny")
-          return {
+          options.push({
             title: opt.text || opt.id,
             value: `opt:${opt.id}`,
             ...(hints.length > 0 ? { description: hints.join(" · ") } : {}),
-            category: summaryLine ? truncate(summaryLine, 72) : undefined,
-          }
-        })
-
-      if (pi.hasWriteIn) {
-        options.push({
-          title: pi.writeInLabel || "Type a custom response…",
-          value: APPROVAL_CUSTOM_VALUE,
-          description: "Send custom instructions to agy",
-          category: "Actions",
-        })
+            category,
+          })
+        }
       }
+
       options.push({
         title: "Skip",
         value: APPROVAL_SKIP_VALUE,
         description: "Skip without selecting an option",
-        category: "Actions",
+        category: "Other",
+      })
+      options.push({
+        title: pi.writeInLabel || "Type your own answer",
+        value: APPROVAL_CUSTOM_VALUE,
+        description: "Deny and tell agy what to do instead",
+        category: "Other",
       })
 
       const picked = await context.ui.dialog.select<string>({
@@ -658,6 +735,23 @@ export default Plugin.define({
         options,
       })
       if (!picked) return false
+
+      if (picked === APPROVAL_PERSIST_VALUE && pi.persistRule) {
+        const allowOpt = allowOpts[0] ?? rawOptions[0]!
+        await rpc.submitInteraction({
+          cascadeId,
+          trajectoryId: pi.trajectoryId || undefined,
+          stepIndex: pi.stepIndex,
+          substepIndex: pi.substepIndex,
+          type: pi.type,
+          optionId: allowOpt.id,
+          allow: true,
+          scope: allowOpt.scope ?? 1,
+          target: pi.target,
+          persistAllowRule: pi.persistRule.rule,
+        })
+        return true
+      }
 
       if (picked === APPROVAL_SKIP_VALUE) {
         await rpc.submitInteraction({
@@ -755,6 +849,7 @@ export default Plugin.define({
         if (pending?.cascadeId && pending.interaction) {
           const submitted = await answerAgyInteractionDirect(pending.cascadeId, pending.interaction)
           if (submitted) {
+            await cancelStaleFormsAndSync(sid)
             context.ui.toast.show({
               title: "Antigravity",
               message: "Submitted approval to agy",
@@ -780,6 +875,7 @@ export default Plugin.define({
               cascadeId: pending.cascadeId,
               proceedArtifactUri: pending.proceedArtifactUri,
             })
+            await cancelStaleFormsAndSync(sid)
             context.ui.toast.show({
               title: "Antigravity",
               message: "Proceeding with agy plan",
@@ -928,6 +1024,14 @@ export default Plugin.define({
       })
     })
 
+    const unsubApprovalCleared = rpc.on("approval.cleared", (event) => {
+      const here = context.location?.directory
+      if (here && event.location?.directory && event.location.directory !== here) return
+      const sid = event.data.sessionID
+      if (!sid) return
+      syncFormCleared(sid)
+    })
+
     const unregisterTrafficPanel = context.ui.slot({
       append: "session.panel",
       render: (panel) => (
@@ -1071,6 +1175,7 @@ export default Plugin.define({
       hydrationTimers.clear()
       unsubFormHydration()
       unsubApprovalPending()
+      unsubApprovalCleared()
       unregisterTrafficPanel()
       unregisterComposerTop()
       unregisterPromptFooter()

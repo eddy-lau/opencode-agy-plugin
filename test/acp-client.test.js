@@ -20,6 +20,7 @@ import {
   redactText,
   resolveAgyBin,
   resolveCanonicalModel,
+  sanitizeAcpChildEnv,
   toWorkspaceUri,
 } from "../src/acp/index.js";
 
@@ -169,6 +170,30 @@ describe("url, agy binary resolution & workspace helpers", () => {
       }
     );
     expect(foundInLocal).toBe("/Users/tester/.local/bin/agy");
+  });
+
+  test("sanitizeAcpChildEnv strips HERDR_* vars (case-insensitive) and preserves all other env vars", () => {
+    const original = {
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/tester",
+      AGY_BIN: "/opt/bin/agy",
+      KEEP_ME: "yes",
+      HERDR_ENV: "1",
+      HERDR_PANE_ID: "pane-1",
+      HERDR_SOCKET_PATH: "/tmp/herdr.sock",
+      herdr_tab_id: "tab-1",
+      Herdr_MixedCase: "drop",
+    };
+    const sanitized = sanitizeAcpChildEnv(original);
+    expect(sanitized).toEqual({
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/tester",
+      AGY_BIN: "/opt/bin/agy",
+      KEEP_ME: "yes",
+    });
+    expect(sanitized).not.toBe(original);
+    expect(original.HERDR_ENV).toBe("1");
+    expect(original.herdr_tab_id).toBe("tab-1");
   });
 
   test("redactText strips tokens, bearer headers, and API keys", () => {
@@ -826,5 +851,265 @@ describe("official agy acp client & push watcher", () => {
     expect((await optClient.getStatus()).skipPermissions).toBe(true);
     expect(optHarness.spawnCalls.map((c) => c.args)).toEqual([["acp", "--dangerously-skip-permissions"]]);
     await optClient.close();
+  });
+
+  test("scheduleSettingsReload waits for active turn to finish and restarts cleanly, and write-in steers via session/prompt", async () => {
+    const promptTexts = [];
+    const clientReplies = [];
+    let resolveTurn1 = null;
+    let loadCalls = 0;
+
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-steer-6666",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/load": async (params) => {
+        loadCalls += 1;
+        return {
+          sessionId: params.sessionId,
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/prompt": async (params, { push }) => {
+        const text = params?.prompt?.[0]?.text || "";
+        promptTexts.push(text);
+        if (text === "Run echo") {
+          push({
+            jsonrpc: "2.0",
+            id: "perm-steer-1",
+            method: "session/request_permission",
+            params: {
+              sessionId: params.sessionId,
+              toolCall: {
+                toolCallId: "tc-steer-1",
+                name: "run_command",
+                kind: "execute",
+                title: "echo test",
+                rawInput: { CommandLine: "echo test" },
+              },
+              options: [
+                { optionId: "allow", name: "Allow", kind: "allow_once" },
+                { optionId: "deny", name: "Deny", kind: "reject_once" },
+              ],
+            },
+          });
+          return new Promise((resolve) => {
+            resolveTurn1 = () => resolve({ stopReason: "end_turn" });
+          });
+        }
+        return { stopReason: "end_turn" };
+      },
+      onClientResponse(msg, { push }) {
+        clientReplies.push(msg);
+        if (msg.id === "perm-steer-1") {
+          push({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "sess-steer-6666",
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "tc-steer-1",
+                status: "failed",
+              },
+            },
+          });
+        }
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "Run echo" });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Schedule settings reload while turn 1 is still active -> must NOT restart yet
+    client.scheduleSettingsReload();
+    expect(harness.spawnCalls).toHaveLength(1);
+
+    // Submit a custom write-in answer -> denies permission, waits for tool_call_update unlock, then steers
+    const snap = client.getCachedSnapshot(created.cascadeId);
+    await client.submitInteraction({
+      cascadeId: created.cascadeId,
+      interaction: snap.pendingInteraction,
+      allow: false,
+      writeInResponse: "Use printf instead",
+    });
+
+    expect(clientReplies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "perm-steer-1",
+        result: { outcome: { outcome: "selected", optionId: "deny" } },
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(promptTexts).toEqual(["Run echo", "Use printf instead"]);
+    // Still mid-turn until Turn 1 resolves -> still 1 spawn
+    expect(harness.spawnCalls).toHaveLength(1);
+
+    // Resolve Turn 1 -> idle reload restarts agy acp cleanly
+    resolveTurn1();
+    await created.turnPromise;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(harness.spawnCalls).toHaveLength(2);
+    expect(harness.spawnCalls[1].args).toEqual(["acp"]);
+
+    // Follow-up turn transparently calls session/load on the refreshed process
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "Next turn", waitForCompletion: true });
+    expect(loadCalls).toBe(1);
+
+    await client.close();
+  });
+
+  test("stopCascade awaits active turn settlement and sendMessage recovers once from stale waiting-for-permission error", async () => {
+    let cancelCount = 0;
+    let promptAttempts = 0;
+    let resolveBlockedTurn = null;
+    let blockedTurnSettled = false;
+
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-cancel-7777",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": async (params) => {
+        const text = params?.prompt?.[0]?.text || "";
+        if (text === "Blocked turn") {
+          return new Promise((resolve) => {
+            resolveBlockedTurn = () => {
+              blockedTurnSettled = true;
+              resolve({ stopReason: "cancelled" });
+            };
+          });
+        }
+        promptAttempts += 1;
+        // Simulate stale server-side permission wait on first attempt -> recovers via session/cancel + retry
+        if (text === "Fresh prompt after reload" && promptAttempts === 1) {
+          return {
+            __rpcError: {
+              code: -32603,
+              message:
+                "Can't add this prompt to session sess-cancel-7777: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again",
+            },
+          };
+        }
+        return { stopReason: "end_turn" };
+      },
+      "session/cancel": () => {
+        cancelCount += 1;
+        if (resolveBlockedTurn) {
+          const fn = resolveBlockedTurn;
+          resolveBlockedTurn = null;
+          setTimeout(fn, 25);
+        }
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "Blocked turn" });
+    await new Promise((r) => setTimeout(r, 15));
+
+    // stopCascade must wait until the cancelled active turn settles before resolving
+    await client.stopCascade(created.cascadeId);
+    expect(cancelCount).toBe(1);
+    expect(blockedTurnSettled).toBe(true);
+
+    // sendMessage recovers once from stale -32603 waiting-for-permission error via stopCascade + retry
+    const res = await client.sendMessage({
+      cascadeId: created.cascadeId,
+      text: "Fresh prompt after reload",
+      waitForCompletion: true,
+    });
+    expect(res.cascadeId).toBe(created.cascadeId);
+    expect(promptAttempts).toBe(2);
+    expect(cancelCount).toBe(2);
+
+    await client.close();
+  });
+
+  test("spawnFn receives sanitized env without HERDR_* vars while preserving PATH, HOME, and AGY_BIN", async () => {
+    const env = {
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/tester",
+      AGY_BIN: "/opt/bin/agy",
+      CUSTOM_ENV: "keep",
+      HERDR_ENV: "1",
+      HERDR_PANE_ID: "pane-1",
+      HERDR_SOCKET_PATH: "/tmp/herdr.sock",
+      herdr_tab_id: "tab-1",
+    };
+    const harness = createMockAcpHarness({});
+    const client = createAcpClient({ env, spawnFn: harness.spawnFn });
+    await client.getStatus();
+    expect(harness.spawnCalls).toHaveLength(1);
+    expect(harness.spawnCalls[0].command).toBe("/opt/bin/agy");
+    const childEnv = harness.spawnCalls[0].opts.env;
+    expect(childEnv).not.toBe(env);
+    expect(childEnv.PATH).toBe("/usr/bin:/bin");
+    expect(childEnv.HOME).toBe("/Users/tester");
+    expect(childEnv.AGY_BIN).toBe("/opt/bin/agy");
+    expect(childEnv.CUSTOM_ENV).toBe("keep");
+    for (const key of ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "herdr_tab_id"]) {
+      expect(childEnv).not.toHaveProperty(key);
+    }
+    await client.close();
+  });
+
+  test("default execFileFn passes sanitized env to agy models and agy conversations clean", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-exec-env-test-"));
+    const dumpFile = path.join(tmpDir, "env.ndjson");
+    const fakeAgy = path.join(tmpDir, "agy");
+    fs.writeFileSync(
+      fakeAgy,
+      [
+        "#!/bin/sh",
+        `exec "${process.execPath}" -e 'require("node:fs").appendFileSync(process.env.AGY_ENV_DUMP_FILE, JSON.stringify(process.env) + "\\n")'`,
+        "",
+      ].join("\n")
+    );
+    fs.chmodSync(fakeAgy, 0o755);
+    const env = {
+      PATH: process.env.PATH || "/usr/bin:/bin",
+      HOME: process.env.HOME || "/tmp",
+      AGY_ENV_DUMP_FILE: dumpFile,
+      KEEP_ME: "keep",
+      HERDR_ENV: "1",
+      HERDR_PANE_ID: "pane-1",
+      HERDR_SOCKET_PATH: "/tmp/herdr.sock",
+      herdr_tab_id: "tab-1",
+    };
+    try {
+      const client = createAcpClient({
+        agyBin: fakeAgy,
+        env,
+        spawnFn: createMockAcpHarness({}).spawnFn,
+      });
+      await client.getModels();
+      await client.deleteSession("sess-env-0001");
+      await client.close();
+
+      const entries = fs
+        .readFileSync(dumpFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(entries.length).toBe(2);
+      for (const childEnv of entries) {
+        expect(childEnv.PATH).toBe(env.PATH);
+        expect(childEnv.HOME).toBe(env.HOME);
+        expect(childEnv.KEEP_ME).toBe("keep");
+        expect(childEnv).not.toHaveProperty("HERDR_ENV");
+        expect(childEnv).not.toHaveProperty("HERDR_PANE_ID");
+        expect(childEnv).not.toHaveProperty("HERDR_SOCKET_PATH");
+        expect(childEnv).not.toHaveProperty("herdr_tab_id");
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

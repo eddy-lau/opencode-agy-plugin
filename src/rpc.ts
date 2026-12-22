@@ -64,6 +64,12 @@ export interface RpcInteractionQuestion {
   defaultOptionId?: string
 }
 
+export interface RpcPersistPermissionRule {
+  rule: string
+  label: string
+  description: string
+}
+
 export interface RpcPendingInteraction {
   key: string
   type: string
@@ -83,6 +89,7 @@ export interface RpcPendingInteraction {
   isMultiSelect: boolean
   riskLevel?: string
   riskReason?: string
+  persistRule?: RpcPersistPermissionRule
 }
 
 export interface RpcModelInfo {
@@ -294,6 +301,16 @@ const PendingInteractionSchema = {
     isMultiSelect: { type: "boolean" },
     riskLevel: { type: "string" },
     riskReason: { type: "string" },
+    persistRule: {
+      type: "object",
+      properties: {
+        rule: { type: "string" },
+        label: { type: "string" },
+        description: { type: "string" },
+      },
+      required: ["rule", "label", "description"],
+      additionalProperties: false,
+    },
   },
   required: [
     "key",
@@ -466,6 +483,7 @@ export const AgyRpc = {
           target: { type: "string" },
           writeInResponse: { type: "string" },
           skipped: { type: "boolean" },
+          persistAllowRule: { type: "string" },
           questionResponses: {
             type: "array",
             items: {

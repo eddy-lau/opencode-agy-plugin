@@ -219,6 +219,81 @@ describe("interactions", () => {
     })
   })
 
+  test("standard 2-option ACP run_command offers agy CLI choices + Skip, persists to settings.json, and schedules idle reload", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-interaction-perm-"))
+    const settingsPath = path.join(dir, "settings.json")
+    try {
+      const submitted: any[] = []
+      let reloadScheduled = 0
+      let seenOptions: string[] = []
+      const client = {
+        submitInteraction: async (p: any) => {
+          submitted.push(p)
+          return { ok: true }
+        },
+        scheduleSettingsReload: () => {
+          reloadScheduled += 1
+        },
+      } as unknown as GatewayClient
+
+      const host: OpenCodeInteractionHost = {
+        listTools: async () => [
+          {
+            id: "question",
+            name: "question",
+            execute: async (args: any) => {
+              seenOptions = args.questions[0].options.map((o: any) => o.label)
+              return { answers: [[seenOptions[1]!]] }
+            },
+          },
+        ],
+        getSession: async () => ({ agent: "build" }),
+      }
+
+      const pi = normalizePendingInteraction({
+        type: "run_command",
+        stepIndex: 3,
+        trajectoryId: "traj-acp",
+        title: "Allow running command?",
+        target: "echo HELLO_WORLD",
+        options: [
+          { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+          { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+        ],
+      })!
+
+      const res = await handleAgyInteraction({
+        host,
+        client,
+        sessionID: "ses_acp",
+        cascadeId: "cas-acp",
+        interaction: pi,
+        settingsPath,
+      })
+
+      expect(res.handled).toBe(true)
+      expect(seenOptions).toEqual([
+        "Yes, run command",
+        "Yes, and always allow for commands that start with 'echo' (Persist to settings.json)",
+        "No, cancel",
+        "Skip",
+      ])
+      expect(submitted).toHaveLength(1)
+      expect(submitted[0]).toMatchObject({
+        cascadeId: "cas-acp",
+        optionId: "allow",
+        allow: true,
+        scope: 1,
+      })
+      expect(reloadScheduled).toBe(1)
+      expect(JSON.parse(fs.readFileSync(settingsPath, "utf8"))).toEqual({
+        permissions: { allow: ["command(echo)"] },
+      })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("ask_question maps multi-select and write-in responses accurately", async () => {
     const submitted: any[] = []
     const client = {
@@ -282,6 +357,56 @@ describe("interactions", () => {
       { selectedOptionIds: ["a", "c"], writeInResponse: "", skipped: false },
       { selectedOptionIds: [], writeInResponse: "Custom typed reply", skipped: false },
     ])
+  })
+
+  test("user dismissing Questions dock (Esc, signal not aborted) cancels permission in agy acp cleanly", async () => {
+    const submitted: any[] = []
+    const client = {
+      submitInteraction: async (p: any) => {
+        submitted.push(p)
+        return { ok: true }
+      },
+    } as unknown as GatewayClient
+
+    const host: OpenCodeInteractionHost = {
+      listTools: async () => [
+        {
+          id: "question",
+          name: "question",
+          execute: async () => {
+            throw new Error("Form cancelled by user")
+          },
+        },
+      ],
+      getSession: async () => ({ agent: "build" }),
+    }
+
+    const pi = normalizePendingInteraction({
+      type: "run_command",
+      stepIndex: 4,
+      trajectoryId: "traj-esc",
+      title: "Allow running command?",
+      target: "echo esc-test",
+      options: [
+        { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+        { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+      ],
+    })!
+
+    const res = await handleAgyInteraction({
+      host,
+      client,
+      sessionID: "ses_esc",
+      cascadeId: "cas-esc",
+      interaction: pi,
+    })
+
+    expect(res).toMatchObject({ handled: true, cancelled: true })
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toMatchObject({
+      cascadeId: "cas-esc",
+      skipped: true,
+    })
   })
 
   test("aborted interaction (resolved remotely on iOS) cancels without submitting deny", async () => {
@@ -1432,5 +1557,61 @@ describe("AgyLanguageModel provider", () => {
     await drainTurn({ "x-agy-agent": "build", "x-agy-mode-variant": "accept-edits" }, "Turn 3", "Executed")
     expect(sendCalls[1].mode).toBe("accept-edits")
     expect(modeEvents.map((e) => e.mode)).toEqual(["accept-edits", "plan", "accept-edits"])
+  })
+
+  test("abortSessionTurn immediately stops the active stream/watcher and calls stopCascade", async () => {
+    const hub = makeFakeWatcherHub()
+    const map = new SessionMap({ filePath: tempMapPath("abort-turn") })
+    const stoppedCascades: string[] = []
+    const client = {
+      createSession: async () => ({
+        cascadeId: "cas-abort-1",
+        trajectoryId: "traj-abort-1",
+        workspaceUri: "file:///tmp/repo",
+        model: null,
+        mode: "default",
+        isSlash: false,
+        display: "",
+        clientMessageId: "c1",
+      }),
+      stopCascade: async (cid: string) => {
+        stoppedCascades.push(cid)
+        return { stoppedConversationIds: [cid], state: null }
+      },
+    } as unknown as GatewayClient
+
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      createWatcherFn: hub.createWatcherFn,
+      settleMs: 20,
+      emptySettleMs: 20,
+    })
+
+    const model = sdk.languageModel(AGY_DEFAULT_MODEL_ID)
+    const { stream } = await model.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Run long command" }] }],
+      headers: { "x-agy-session": "ses_abort_1", "x-agy-kind": "primary" },
+    })
+
+    const parts: any[] = []
+    const drain = (async () => {
+      const reader = stream.getReader()
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        parts.push(value)
+      }
+    })()
+
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sdk.abortSessionTurn("ses_abort_1")).toBe(true)
+    // Subsequent call after finalized returns false (unregistered cleanly)
+    expect(sdk.abortSessionTurn("ses_abort_1")).toBe(false)
+    await drain
+
+    expect(stoppedCascades).toEqual(["cas-abort-1"])
+    expect(parts.some((p) => p.type === "finish" && p.finishReason?.raw === "aborted")).toBe(true)
   })
 })

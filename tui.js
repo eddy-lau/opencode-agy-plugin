@@ -92,7 +92,17 @@ var PendingInteractionSchema = {
     questions: { type: "array", items: InteractionQuestionSchema },
     isMultiSelect: { type: "boolean" },
     riskLevel: { type: "string" },
-    riskReason: { type: "string" }
+    riskReason: { type: "string" },
+    persistRule: {
+      type: "object",
+      properties: {
+        rule: { type: "string" },
+        label: { type: "string" },
+        description: { type: "string" }
+      },
+      required: ["rule", "label", "description"],
+      additionalProperties: false
+    }
   },
   required: [
     "key",
@@ -259,6 +269,7 @@ var AgyRpc = {
           target: { type: "string" },
           writeInResponse: { type: "string" },
           skipped: { type: "boolean" },
+          persistAllowRule: { type: "string" },
           questionResponses: {
             type: "array",
             items: {
@@ -739,6 +750,31 @@ import { createComponent as _$createComponent } from "@opentui/solid";
 import { usePlugin } from "@opencode/plugin/tui";
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 
+// src/ui/mouse.ts
+function createClickHandlers(onClick) {
+  let pressed = false;
+  return {
+    onMouseDown(event) {
+      if (event.button !== 0)
+        return;
+      pressed = true;
+      event.stopPropagation();
+    },
+    onMouseUp(event) {
+      const wasPressed = pressed;
+      pressed = false;
+      if (!wasPressed || event.button !== 0)
+        return;
+      const target = event.currentTarget;
+      if (target && target.width > 0 && target.height > 0 && (event.x < target.x || event.x >= target.x + target.width || event.y < target.y || event.y >= target.y + target.height)) {
+        return;
+      }
+      event.stopPropagation();
+      onClick();
+    }
+  };
+}
+
 // src/ui/rpc-client.ts
 import fs from "fs";
 import path from "path";
@@ -888,6 +924,10 @@ function AgyPendingActionSlot(props) {
       const curCid = pending()?.cascadeId;
       if (data.sessionID === curSid || curCid && data.cascadeId === curCid) {
         setPending(null);
+        if (curSid) {
+          context.data.session.form.invalidate(curSid);
+          context.data.session.form.sync(curSid).catch(() => {});
+        }
       }
     });
     const unsubForm = context.data.listen(({
@@ -927,6 +967,7 @@ function AgyPendingActionSlot(props) {
     }
     return null;
   });
+  const openApprovalClick = createClickHandlers(() => props.onOpenApproval(props.sessionID));
   return _$createComponent(Show, {
     get when() {
       return bannerInfo();
@@ -942,24 +983,29 @@ function AgyPendingActionSlot(props) {
       _$setProp(_el$, "paddingLeft", 1);
       _$setProp(_el$, "paddingRight", 1);
       _$setProp(_el$, "border", true);
-      _$setProp(_el$, "onMouseDown", () => props.onOpenApproval(props.sessionID));
       _$setProp(_el$2, "wrapMode", "none");
+      _$setProp(_el$2, "selectable", false);
       _$insert(_el$2, () => truncate(`\u2691 agy waiting: ${info().headline}${info().risk ? ` [${info().risk}]` : ""}${info().detail ? ` \u2014 ${info().detail}` : ""}`, 92));
       _$insertNode(_el$3, _$createTextNode(`[click or /agy-approve]`));
       _$setProp(_el$3, "flexShrink", 0);
       _$setProp(_el$3, "wrapMode", "none");
+      _$setProp(_el$3, "selectable", false);
       _$effect((_p$) => {
-        var _v$ = context.theme.text.feedback.warning.base, _v$2 = context.theme.background.feedback.warning.base, _v$3 = context.theme.text.feedback.warning.base, _v$4 = context.theme.text.action.primary.base;
+        var _v$ = context.theme.text.feedback.warning.base, _v$2 = context.theme.background.feedback.warning.base, { onMouseDown: _v$3, onMouseUp: _v$4 } = openApprovalClick, _v$5 = context.theme.text.feedback.warning.base, _v$6 = context.theme.text.action.primary.base;
         _v$ !== _p$.e && (_p$.e = _$setProp(_el$, "borderColor", _v$, _p$.e));
         _v$2 !== _p$.t && (_p$.t = _$setProp(_el$, "backgroundColor", _v$2, _p$.t));
-        _v$3 !== _p$.a && (_p$.a = _$setProp(_el$2, "fg", _v$3, _p$.a));
-        _v$4 !== _p$.o && (_p$.o = _$setProp(_el$3, "fg", _v$4, _p$.o));
+        _v$3 !== _p$.a && (_p$.a = _$setProp(_el$, "onMouseDown", _v$3, _p$.a));
+        _v$4 !== _p$.o && (_p$.o = _$setProp(_el$, "onMouseUp", _v$4, _p$.o));
+        _v$5 !== _p$.i && (_p$.i = _$setProp(_el$2, "fg", _v$5, _p$.i));
+        _v$6 !== _p$.n && (_p$.n = _$setProp(_el$3, "fg", _v$6, _p$.n));
         return _p$;
       }, {
         e: undefined,
         t: undefined,
         a: undefined,
-        o: undefined
+        o: undefined,
+        i: undefined,
+        n: undefined
       });
       return _el$;
     })()
@@ -1121,6 +1167,7 @@ function AgyPromptFooterSlot(props) {
     return skipPermissions() ? `${base} [skip-perms]` : base;
   };
   const fg = () => skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted;
+  const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
   return _$createComponent2(Show2, {
     get when() {
       return isAgyModel();
@@ -1129,10 +1176,20 @@ function AgyPromptFooterSlot(props) {
       var _el$ = _$createElement2("box"), _el$2 = _$createElement2("text");
       _$insertNode2(_el$, _el$2);
       _$setProp2(_el$, "flexShrink", 0);
-      _$setProp2(_el$, "onMouseDown", () => context.keymap.dispatch("agy.traffic"));
       _$setProp2(_el$2, "wrapMode", "none");
+      _$setProp2(_el$2, "selectable", false);
       _$insert2(_el$2, () => ` \xB7 ${label()}`);
-      _$effect2((_$p) => _$setProp2(_el$2, "fg", fg(), _$p));
+      _$effect2((_p$) => {
+        var { onMouseDown: _v$, onMouseUp: _v$2 } = trafficClick, _v$3 = fg();
+        _v$ !== _p$.e && (_p$.e = _$setProp2(_el$, "onMouseDown", _v$, _p$.e));
+        _v$2 !== _p$.t && (_p$.t = _$setProp2(_el$, "onMouseUp", _v$2, _p$.t));
+        _v$3 !== _p$.a && (_p$.a = _$setProp2(_el$2, "fg", _v$3, _p$.a));
+        return _p$;
+      }, {
+        e: undefined,
+        t: undefined,
+        a: undefined
+      });
       return _el$;
     }
   });
@@ -1259,6 +1316,12 @@ function AgySidebarSlot(props) {
     }
     return binding()?.mode || "default";
   };
+  const openClick = createClickHandlers(() => context.keymap.dispatch("agy.open"));
+  const attachClick = createClickHandlers(() => context.keymap.dispatch("agy.open"));
+  const restoreClick = createClickHandlers(() => void restorePermissions());
+  const copyClick = createClickHandlers(() => void copyAttachCmd());
+  const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"));
+  const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
   return (() => {
     var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text");
     _$insertNode2(_el$3, _el$4);
@@ -1267,7 +1330,7 @@ function AgySidebarSlot(props) {
     _$setProp2(_el$3, "paddingRight", 1);
     _$setProp2(_el$3, "marginTop", 1);
     _$insertNode2(_el$4, _el$5);
-    _$setProp2(_el$4, "onMouseDown", () => context.keymap.dispatch("agy.open"));
+    _$setProp2(_el$5, "selectable", false);
     _$insert2(_el$5, label);
     _$insert2(_el$3, _$createComponent2(Show2, {
       get when() {
@@ -1276,9 +1339,19 @@ function AgySidebarSlot(props) {
       get children() {
         var _el$6 = _$createElement2("box"), _el$7 = _$createElement2("text");
         _$insertNode2(_el$6, _el$7);
-        _$setProp2(_el$6, "onMouseDown", () => void restorePermissions());
         _$insertNode2(_el$7, _$createTextNode2(`\u26A0 skip-perms (click to restore)`));
-        _$effect2((_$p) => _$setProp2(_el$7, "fg", context.theme.text.feedback.warning.base, _$p));
+        _$setProp2(_el$7, "selectable", false);
+        _$effect2((_p$) => {
+          var { onMouseDown: _v$4, onMouseUp: _v$5 } = restoreClick, _v$6 = context.theme.text.feedback.warning.base;
+          _v$4 !== _p$.e && (_p$.e = _$setProp2(_el$6, "onMouseDown", _v$4, _p$.e));
+          _v$5 !== _p$.t && (_p$.t = _$setProp2(_el$6, "onMouseUp", _v$5, _p$.t));
+          _v$6 !== _p$.a && (_p$.a = _$setProp2(_el$7, "fg", _v$6, _p$.a));
+          return _p$;
+        }, {
+          e: undefined,
+          t: undefined,
+          a: undefined
+        });
         return _el$6;
       }
     }), null);
@@ -1290,9 +1363,19 @@ function AgySidebarSlot(props) {
         return (() => {
           var _el$12 = _$createElement2("box"), _el$13 = _$createElement2("text");
           _$insertNode2(_el$12, _el$13);
-          _$setProp2(_el$12, "onMouseDown", () => context.keymap.dispatch("agy.open"));
           _$insertNode2(_el$13, _$createTextNode2(`/agy to attach`));
-          _$effect2((_$p) => _$setProp2(_el$13, "fg", context.theme.text.faint, _$p));
+          _$setProp2(_el$13, "selectable", false);
+          _$effect2((_p$) => {
+            var { onMouseDown: _v$14, onMouseUp: _v$15 } = attachClick, _v$16 = context.theme.text.faint;
+            _v$14 !== _p$.e && (_p$.e = _$setProp2(_el$12, "onMouseDown", _v$14, _p$.e));
+            _v$15 !== _p$.t && (_p$.t = _$setProp2(_el$12, "onMouseUp", _v$15, _p$.t));
+            _v$16 !== _p$.a && (_p$.a = _$setProp2(_el$13, "fg", _v$16, _p$.a));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined,
+            a: undefined
+          });
           return _el$12;
         })();
       },
@@ -1304,29 +1387,69 @@ function AgySidebarSlot(props) {
           children: (cid) => (() => {
             var _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
             _$insertNode2(_el$15, _el$16);
-            _$setProp2(_el$15, "onMouseDown", () => void copyAttachCmd());
+            _$setProp2(_el$16, "selectable", false);
             _$insert2(_el$16, () => `session ${cid().slice(0, 8)} (click to copy)`);
-            _$effect2((_$p) => _$setProp2(_el$16, "fg", context.theme.text.muted, _$p));
+            _$effect2((_p$) => {
+              var { onMouseDown: _v$17, onMouseUp: _v$18 } = copyClick, _v$19 = context.theme.text.muted;
+              _v$17 !== _p$.e && (_p$.e = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.e));
+              _v$18 !== _p$.t && (_p$.t = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.t));
+              _v$19 !== _p$.a && (_p$.a = _$setProp2(_el$16, "fg", _v$19, _p$.a));
+              return _p$;
+            }, {
+              e: undefined,
+              t: undefined,
+              a: undefined
+            });
             return _el$15;
           })()
         }), (() => {
           var _el$9 = _$createElement2("box"), _el$0 = _$createElement2("text");
           _$insertNode2(_el$9, _el$0);
-          _$setProp2(_el$9, "onMouseDown", () => context.keymap.dispatch("agy.mode"));
+          _$setProp2(_el$0, "selectable", false);
           _$insert2(_el$0, () => `mode: ${activeMode()} (/agy-mode)`);
-          _$effect2((_$p) => _$setProp2(_el$0, "fg", activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
+          _$effect2((_p$) => {
+            var { onMouseDown: _v$7, onMouseUp: _v$8 } = modeClick, _v$9 = activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint;
+            _v$7 !== _p$.e && (_p$.e = _$setProp2(_el$9, "onMouseDown", _v$7, _p$.e));
+            _v$8 !== _p$.t && (_p$.t = _$setProp2(_el$9, "onMouseUp", _v$8, _p$.t));
+            _v$9 !== _p$.a && (_p$.a = _$setProp2(_el$0, "fg", _v$9, _p$.a));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined,
+            a: undefined
+          });
           return _el$9;
         })(), (() => {
           var _el$1 = _$createElement2("box"), _el$10 = _$createElement2("text");
           _$insertNode2(_el$1, _el$10);
-          _$setProp2(_el$1, "onMouseDown", () => context.keymap.dispatch("agy.traffic"));
           _$insertNode2(_el$10, _$createTextNode2(`open /agy-traffic`));
-          _$effect2((_$p) => _$setProp2(_el$10, "fg", context.theme.text.faint, _$p));
+          _$setProp2(_el$10, "selectable", false);
+          _$effect2((_p$) => {
+            var { onMouseDown: _v$0, onMouseUp: _v$1 } = trafficClick, _v$10 = context.theme.text.faint;
+            _v$0 !== _p$.e && (_p$.e = _$setProp2(_el$1, "onMouseDown", _v$0, _p$.e));
+            _v$1 !== _p$.t && (_p$.t = _$setProp2(_el$1, "onMouseUp", _v$1, _p$.t));
+            _v$10 !== _p$.a && (_p$.a = _$setProp2(_el$10, "fg", _v$10, _p$.a));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined,
+            a: undefined
+          });
           return _el$1;
         })()];
       }
     }), null);
-    _$effect2((_$p) => _$setProp2(_el$5, "fg", stateColor(), _$p));
+    _$effect2((_p$) => {
+      var { onMouseDown: _v$11, onMouseUp: _v$12 } = openClick, _v$13 = stateColor();
+      _v$11 !== _p$.e && (_p$.e = _$setProp2(_el$4, "onMouseDown", _v$11, _p$.e));
+      _v$12 !== _p$.t && (_p$.t = _$setProp2(_el$4, "onMouseUp", _v$12, _p$.t));
+      _v$13 !== _p$.a && (_p$.a = _$setProp2(_el$5, "fg", _v$13, _p$.a));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined,
+      a: undefined
+    });
     return _el$3;
   })();
 }
@@ -1364,6 +1487,7 @@ function AgyHomeFooterSlot() {
       return context.theme.text.feedback.warning.base;
     return context.theme.text.muted;
   };
+  const openClick = createClickHandlers(() => context.keymap.dispatch("agy.open"));
   return _$createComponent2(Show2, {
     get when() {
       return summaryText();
@@ -1372,10 +1496,20 @@ function AgyHomeFooterSlot() {
       var _el$17 = _$createElement2("box"), _el$18 = _$createElement2("text");
       _$insertNode2(_el$17, _el$18);
       _$setProp2(_el$17, "flexShrink", 0);
-      _$setProp2(_el$17, "onMouseDown", () => context.keymap.dispatch("agy.open"));
       _$setProp2(_el$18, "wrapMode", "none");
+      _$setProp2(_el$18, "selectable", false);
       _$insert2(_el$18, () => ` \xB7 ${summaryText()}`);
-      _$effect2((_$p) => _$setProp2(_el$18, "fg", fg(), _$p));
+      _$effect2((_p$) => {
+        var { onMouseDown: _v$20, onMouseUp: _v$21 } = openClick, _v$22 = fg();
+        _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$17, "onMouseDown", _v$20, _p$.e));
+        _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$17, "onMouseUp", _v$21, _p$.t));
+        _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$18, "fg", _v$22, _p$.a));
+        return _p$;
+      }, {
+        e: undefined,
+        t: undefined,
+        a: undefined
+      });
       return _el$17;
     }
   });
@@ -2278,6 +2412,7 @@ var PICKER_NEW_VALUE = "__agy_new__";
 var TRAFFIC_PANEL_NAME = "agy.traffic";
 var APPROVAL_CUSTOM_VALUE = "__agy_custom__";
 var APPROVAL_SKIP_VALUE = "__agy_skip__";
+var APPROVAL_PERSIST_VALUE = "__agy_persist__";
 var SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"]);
 var SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"]);
 var SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"]);
@@ -2730,6 +2865,32 @@ var tui_default = Plugin.define({
       timer.unref?.();
       hydrationTimers.add(timer);
     };
+    const syncFormCleared = (sessionID) => {
+      if (!sessionID)
+        return;
+      const runSync = () => {
+        context.data.session.form.invalidate(sessionID);
+        context.data.session.form.sync(sessionID).catch(() => {});
+      };
+      runSync();
+      const timer = setTimeout(() => {
+        hydrationTimers.delete(timer);
+        runSync();
+      }, 350);
+      timer.unref?.();
+      hydrationTimers.add(timer);
+    };
+    const cancelStaleFormsAndSync = async (sessionID) => {
+      if (!sessionID)
+        return;
+      const forms = context.data.session.form.list(sessionID) ?? [];
+      await Promise.allSettled(forms.map((form) => context.data.session.form.cancel({
+        sessionID,
+        formID: form.id,
+        message: "Resolved directly via Antigravity"
+      })));
+      syncFormCleared(sessionID);
+    };
     const answerOpenCodeForm = async (sessionID, form) => {
       const answer = {};
       for (const field of form.fields) {
@@ -2795,7 +2956,7 @@ var tui_default = Plugin.define({
       return true;
     };
     const answerAgyInteractionDirect = async (cascadeId, pi) => {
-      const title = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`;
+      const title = pi.type === "run_command" ? "Run this command?" : pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`;
       const risk = [pi.riskLevel?.trim(), pi.riskReason?.trim()].filter(Boolean).join(" \xB7 ");
       const summaryLine = [risk ? `[${risk}]` : "", pi.target?.trim(), pi.description?.trim()].filter(Boolean).join(" \u2014 ");
       const rawOptions = pi.options.length > 0 ? pi.options : [{
@@ -2809,34 +2970,63 @@ var tui_default = Plugin.define({
         isDeny: true,
         scope: 0
       }];
-      const options = rawOptions.map((opt) => {
-        const hints = [];
-        if (opt.id === pi.defaultOptionId)
-          hints.push("Default");
-        if (opt.isDeny)
-          hints.push("Deny");
-        return {
-          title: opt.text || opt.id,
-          value: `opt:${opt.id}`,
-          ...hints.length > 0 ? {
-            description: hints.join(" \xB7 ")
-          } : {},
-          category: summaryLine ? truncate(summaryLine, 72) : undefined
-        };
-      });
-      if (pi.hasWriteIn) {
+      const allowOpts = rawOptions.filter((o) => !o.isDeny);
+      const denyOpts = rawOptions.filter((o) => o.isDeny);
+      const isStandardTwoChoice = rawOptions.length === 2 && allowOpts.length === 1 && denyOpts.length === 1 && rawOptions.every((o) => (o.scope ?? (o.isDeny ? 0 : 1)) <= 1);
+      const options = [];
+      const category = summaryLine ? truncate(summaryLine, 72) : undefined;
+      if (isStandardTwoChoice) {
+        const allowOpt = allowOpts[0];
+        const denyOpt = denyOpts[0];
+        const allowTitle = pi.type === "run_command" ? "Yes, run command" : pi.type === "edit_file" ? "Yes, allow edit" : pi.type === "read_file" ? "Yes, allow reading" : pi.type === "fetch_url" ? "Yes, allow URL" : "Yes, allow";
         options.push({
-          title: pi.writeInLabel || "Type a custom response\u2026",
-          value: APPROVAL_CUSTOM_VALUE,
-          description: "Send custom instructions to agy",
-          category: "Actions"
+          title: allowTitle,
+          value: `opt:${allowOpt.id}`,
+          description: "Allow once",
+          category
         });
+        if (pi.persistRule) {
+          options.push({
+            title: pi.persistRule.label,
+            value: APPROVAL_PERSIST_VALUE,
+            description: pi.persistRule.description,
+            category
+          });
+        }
+        options.push({
+          title: "No, cancel",
+          value: `opt:${denyOpt.id}`,
+          description: "Deny",
+          category
+        });
+      } else {
+        for (const opt of rawOptions) {
+          const hints = [];
+          if (opt.id === pi.defaultOptionId)
+            hints.push("Default");
+          if (opt.isDeny)
+            hints.push("Deny");
+          options.push({
+            title: opt.text || opt.id,
+            value: `opt:${opt.id}`,
+            ...hints.length > 0 ? {
+              description: hints.join(" \xB7 ")
+            } : {},
+            category
+          });
+        }
       }
       options.push({
         title: "Skip",
         value: APPROVAL_SKIP_VALUE,
         description: "Skip without selecting an option",
-        category: "Actions"
+        category: "Other"
+      });
+      options.push({
+        title: pi.writeInLabel || "Type your own answer",
+        value: APPROVAL_CUSTOM_VALUE,
+        description: "Deny and tell agy what to do instead",
+        category: "Other"
       });
       const picked = await context.ui.dialog.select({
         title,
@@ -2845,6 +3035,22 @@ var tui_default = Plugin.define({
       });
       if (!picked)
         return false;
+      if (picked === APPROVAL_PERSIST_VALUE && pi.persistRule) {
+        const allowOpt = allowOpts[0] ?? rawOptions[0];
+        await rpc.submitInteraction({
+          cascadeId,
+          trajectoryId: pi.trajectoryId || undefined,
+          stepIndex: pi.stepIndex,
+          substepIndex: pi.substepIndex,
+          type: pi.type,
+          optionId: allowOpt.id,
+          allow: true,
+          scope: allowOpt.scope ?? 1,
+          target: pi.target,
+          persistAllowRule: pi.persistRule.rule
+        });
+        return true;
+      }
       if (picked === APPROVAL_SKIP_VALUE) {
         await rpc.submitInteraction({
           cascadeId,
@@ -2933,6 +3139,7 @@ var tui_default = Plugin.define({
         if (pending?.cascadeId && pending.interaction) {
           const submitted = await answerAgyInteractionDirect(pending.cascadeId, pending.interaction);
           if (submitted) {
+            await cancelStaleFormsAndSync(sid);
             context.ui.toast.show({
               title: "Antigravity",
               message: "Submitted approval to agy",
@@ -2962,6 +3169,7 @@ var tui_default = Plugin.define({
               cascadeId: pending.cascadeId,
               proceedArtifactUri: pending.proceedArtifactUri
             });
+            await cancelStaleFormsAndSync(sid);
             context.ui.toast.show({
               title: "Antigravity",
               message: "Proceeding with agy plan",
@@ -3101,6 +3309,15 @@ var tui_default = Plugin.define({
         }
       });
     });
+    const unsubApprovalCleared = rpc.on("approval.cleared", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      const sid = event.data.sessionID;
+      if (!sid)
+        return;
+      syncFormCleared(sid);
+    });
     const unregisterTrafficPanel = context.ui.slot({
       append: "session.panel",
       render: (panel) => _$createComponent4(Show4, {
@@ -3236,6 +3453,7 @@ var tui_default = Plugin.define({
       hydrationTimers.clear();
       unsubFormHydration();
       unsubApprovalPending();
+      unsubApprovalCleared();
       unregisterTrafficPanel();
       unregisterComposerTop();
       unregisterPromptFooter();

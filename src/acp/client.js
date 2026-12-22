@@ -10,7 +10,7 @@ import {
   parseAgyModelsOutput,
   resolveCanonicalModel,
 } from "./normalize.js";
-import { canonicalizePath, redactText, resolveAgyBin, toWorkspaceUri } from "./url.js";
+import { canonicalizePath, redactText, resolveAgyBin, sanitizeAcpChildEnv, toWorkspaceUri } from "./url.js";
 
 const execFileAsync = promisify(execFile);
 const VALID_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{4,127}$/;
@@ -47,15 +47,88 @@ export function createAcpClient(options = {}) {
   const defaultCwd = canonicalizePath(options.cwd || process.cwd());
   const execFileFn =
     options.execFileFn ||
-    ((file, args, opts) => execFileAsync(file, args, { env, maxBuffer: 4 * 1024 * 1024, ...opts }));
+    ((file, args, opts) =>
+      execFileAsync(file, args, {
+        env: sanitizeAcpChildEnv(env),
+        maxBuffer: 4 * 1024 * 1024,
+        ...opts,
+      }));
 
   const store = new AcpSessionStore();
   /** @type {Map<string, Promise<any>>} */
   const inFlightLoads = new Map();
   /** @type {Map<string, string>} */
   const knownCwdBySession = new Map();
+  /** @type {Map<string, Set<Promise<any>>>} */
+  const activeTurnPromisesBySession = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const inFlightStops = new Map();
 
   let modelsFetchedFromCli = false;
+  let settingsReloadPending = false;
+  let settingsReloadInFlight = null;
+
+  function isWaitingForPermissionError(err) {
+    const msg = String(err?.message || err || "");
+    return /waiting for a permission or question answer/i.test(msg);
+  }
+
+  function trackActiveTurn(cascadeId, promise) {
+    let set = activeTurnPromisesBySession.get(cascadeId);
+    if (!set) {
+      set = new Set();
+      activeTurnPromisesBySession.set(cascadeId, set);
+    }
+    set.add(promise);
+    return () => {
+      set.delete(promise);
+      if (set.size === 0) activeTurnPromisesBySession.delete(cascadeId);
+    };
+  }
+
+  function waitForPermissionUnlock(cascadeId, toolCallId, timeoutMs = 400) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let unsub = null;
+      let timer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (unsub) {
+          try {
+            unsub();
+          } catch {
+            // ignore
+          }
+        }
+        resolve();
+      };
+
+      const isUnlocked = () => {
+        const sess = store.sessions.get(cascadeId);
+        if (!sess || !sess.isBusy) return true;
+        if (toolCallId) {
+          const td = sess.toolCallsById.get(toolCallId);
+          if (td && (td.status === "failed" || td.status === "cancelled" || td.status === "completed")) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      if (isUnlocked()) {
+        done();
+        return;
+      }
+
+      unsub = store.subscribe(cascadeId, () => {
+        if (isUnlocked()) done();
+      });
+      timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+    });
+  }
 
   const transport = new AcpTransport({
     agyBin,
@@ -110,7 +183,38 @@ export function createAcpClient(options = {}) {
     return defaultCwd;
   }
 
+  function hasAnyBusySession() {
+    for (const sess of store.sessions.values()) {
+      if (sess.isBusy || sess.pendingPermissions.length > 0) return true;
+    }
+    return false;
+  }
+
+  async function maybeReloadAfterSettingsUpdate() {
+    if (!settingsReloadPending || settingsReloadInFlight) return;
+    if (hasAnyBusySession()) return;
+    settingsReloadPending = false;
+    const job = transport
+      .restart("settings.json permissions updated")
+      .catch(() => {})
+      .finally(() => {
+        if (settingsReloadInFlight === job) settingsReloadInFlight = null;
+      });
+    settingsReloadInFlight = job;
+    await job;
+  }
+
+  function scheduleSettingsReload() {
+    settingsReloadPending = true;
+    void maybeReloadAfterSettingsUpdate().catch(() => {});
+  }
+
   async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false } = {}) {
+    if (settingsReloadInFlight) {
+      await settingsReloadInFlight;
+    } else if (settingsReloadPending && !hasAnyBusySession()) {
+      await maybeReloadAfterSettingsUpdate();
+    }
     const existing = store.sessions.get(cascadeId);
     if (existing?.loaded && (!forceReload || existing.isBusy)) {
       return existing;
@@ -149,29 +253,83 @@ export function createAcpClient(options = {}) {
     return loadPromise;
   }
 
-  function startPromptTurn(cascadeId, promptText) {
+  function startPromptTurn(
+    cascadeId,
+    promptText,
+    { allowRetryAfterCancel = false, allowRetryOnSteerUnlock = false } = {}
+  ) {
     store.recordUserPrompt(cascadeId, promptText);
-    const turnPromise = transport
-      .request(
+    let untrack = () => {};
+
+    const sendRequest = () =>
+      transport.request(
         "session/prompt",
         {
           sessionId: cascadeId,
           prompt: [{ type: "text", text: promptText }],
         },
         { timeoutMs: null }
-      )
-      .then((res) => {
+      );
+
+    const turnPromise = (async () => {
+      try {
+        const res = await sendRequest();
         store.finishPromptTurn(cascadeId, {
           stopReason: res?.stopReason || "end_turn",
           usage: res?.usage || null,
         });
+        void maybeReloadAfterSettingsUpdate().catch(() => {});
         return res;
-      })
-      .catch((err) => {
-        store.finishPromptTurn(cascadeId, { error: err });
-        throw err;
-      });
+      } catch (err) {
+        if (allowRetryOnSteerUnlock && isWaitingForPermissionError(err)) {
+          await new Promise((r) => {
+            const t = setTimeout(r, 150);
+            t.unref?.();
+          });
+          try {
+            const retryRes = await sendRequest();
+            store.finishPromptTurn(cascadeId, {
+              stopReason: retryRes?.stopReason || "end_turn",
+              usage: retryRes?.usage || null,
+            });
+            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            return retryRes;
+          } catch (retryErr) {
+            store.finishPromptTurn(cascadeId, { error: retryErr });
+            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            throw retryErr;
+          }
+        }
 
+        if (allowRetryAfterCancel && isWaitingForPermissionError(err)) {
+          // Detach self from active-turn tracking before stopCascade awaits prior turns
+          untrack();
+          await stopCascade(cascadeId).catch(() => {});
+          untrack = trackActiveTurn(cascadeId, turnPromise);
+          try {
+            const retryRes = await sendRequest();
+            store.finishPromptTurn(cascadeId, {
+              stopReason: retryRes?.stopReason || "end_turn",
+              usage: retryRes?.usage || null,
+            });
+            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            return retryRes;
+          } catch (retryErr) {
+            store.finishPromptTurn(cascadeId, { error: retryErr });
+            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            throw retryErr;
+          }
+        }
+
+        store.finishPromptTurn(cascadeId, { error: err });
+        void maybeReloadAfterSettingsUpdate().catch(() => {});
+        throw err;
+      } finally {
+        untrack();
+      }
+    })();
+
+    untrack = trackActiveTurn(cascadeId, turnPromise);
     // Prevent unhandled rejection when caller uses watcher-driven streaming
     turnPromise.catch(() => {});
     return turnPromise;
@@ -376,6 +534,11 @@ export function createAcpClient(options = {}) {
   }
 
   async function createSession({ workspaceDir, prompt = "", model, mode, waitForCompletion = false } = {}) {
+    if (settingsReloadInFlight) {
+      await settingsReloadInFlight;
+    } else if (settingsReloadPending && !hasAnyBusySession()) {
+      await maybeReloadAfterSettingsUpdate();
+    }
     const canonicalDir = canonicalizePath(workspaceDir || defaultCwd);
     const workspaceUri = toWorkspaceUri(canonicalDir);
     const trimmedPrompt = String(prompt ?? "").trim();
@@ -440,6 +603,10 @@ export function createAcpClient(options = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
+    const activeStop = inFlightStops.get(cascadeId);
+    if (activeStop) {
+      await activeStop.catch(() => {});
+    }
     const sess = await ensureSessionLoaded(cascadeId, { cwd });
     const wasBusy = Boolean(sess?.isBusy);
 
@@ -457,7 +624,7 @@ export function createAcpClient(options = {}) {
     const slashMap = rawText.trim().startsWith("/") ? await getSlashCommandMap() : null;
     const built = canonicalizePromptSlash(rawText, slashMap);
 
-    const turnPromise = startPromptTurn(cascadeId, built.text);
+    const turnPromise = startPromptTurn(cascadeId, built.text, { allowRetryAfterCancel: true });
     if (waitForCompletion) {
       await turnPromise;
     }
@@ -557,6 +724,12 @@ export function createAcpClient(options = {}) {
       method: "session/request_permission",
       sessionId: cascadeId,
     });
+
+    const steerText = String(writeInResponse || "").trim();
+    if (steerText) {
+      await waitForPermissionUnlock(cascadeId, pending.interaction?.toolCallId, 400);
+      startPromptTurn(cascadeId, steerText, { allowRetryOnSteerUnlock: true });
+    }
     return { ok: true };
   }
 
@@ -590,44 +763,70 @@ export function createAcpClient(options = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
-    const sess = store.sessions.get(cascadeId);
-    const wasBusy = Boolean(sess?.isBusy || (sess?.pendingPermissions?.length || 0) > 0);
+    const existingStop = inFlightStops.get(cascadeId);
+    if (existingStop) {
+      return existingStop;
+    }
 
-    // Cancel any open server permission requests cleanly first
-    const drained = store.drainPendingPermissions(cascadeId);
-    for (const entry of drained) {
-      try {
-        if (entry.kind === "elicitation") {
-          transport.respondResult(
-            entry.rpcRequestId,
-            { action: "cancel" },
-            { method: "elicitation/create", sessionId: cascadeId }
-          );
-        } else {
-          transport.respondResult(
-            entry.rpcRequestId,
-            { outcome: { outcome: "cancelled" } },
-            { method: "session/request_permission", sessionId: cascadeId }
-          );
+    const stopPromise = (async () => {
+      const sess = store.sessions.get(cascadeId);
+      const activeTurns = [...(activeTurnPromisesBySession.get(cascadeId) || [])];
+      const wasBusy = Boolean(sess?.isBusy || (sess?.pendingPermissions?.length || 0) > 0 || activeTurns.length > 0);
+
+      // Cancel any open server permission requests cleanly first
+      const drained = store.drainPendingPermissions(cascadeId);
+      for (const entry of drained) {
+        try {
+          if (entry.kind === "elicitation") {
+            transport.respondResult(
+              entry.rpcRequestId,
+              { action: "cancel" },
+              { method: "elicitation/create", sessionId: cascadeId }
+            );
+          } else {
+            transport.respondResult(
+              entry.rpcRequestId,
+              { outcome: { outcome: "cancelled" } },
+              { method: "session/request_permission", sessionId: cascadeId }
+            );
+          }
+        } catch {
+          // ignore write errors if process already exited
         }
-      } catch {
-        // ignore write errors if process already exited
       }
-    }
 
-    if (transport.isConnected()) {
-      try {
-        await transport.notify("session/cancel", { sessionId: cascadeId });
-      } catch {
-        // ignore if already disconnected
+      if (transport.isConnected()) {
+        try {
+          await transport.notify("session/cancel", { sessionId: cascadeId });
+        } catch {
+          // ignore if already disconnected
+        }
       }
-    }
 
-    const state = store.getSnapshot(cascadeId);
-    return {
-      stoppedConversationIds: wasBusy ? [cascadeId] : [],
-      state,
-    };
+      // Wait briefly for in-flight session/prompt RPCs to settle so the next turn never races with cancellation
+      if (activeTurns.length > 0) {
+        await Promise.race([
+          Promise.allSettled(activeTurns),
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, 3_000);
+            t.unref?.();
+          }),
+        ]);
+      }
+
+      const state = store.getSnapshot(cascadeId);
+      return {
+        stoppedConversationIds: wasBusy ? [cascadeId] : [],
+        state,
+      };
+    })().finally(() => {
+      if (inFlightStops.get(cascadeId) === stopPromise) {
+        inFlightStops.delete(cascadeId);
+      }
+    });
+
+    inFlightStops.set(cascadeId, stopPromise);
+    return stopPromise;
   }
 
   async function closeSession(cascadeId) {
@@ -691,6 +890,7 @@ export function createAcpClient(options = {}) {
     isConnected,
     getDangerouslySkipPermissions,
     setDangerouslySkipPermissions,
+    scheduleSettingsReload,
     getStatus,
     listSessions,
     getMessages,

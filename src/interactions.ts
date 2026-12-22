@@ -4,6 +4,7 @@ import {
   type InteractionOption,
   type PendingInteraction,
 } from "./acp/index.js"
+import { derivePersistRule, persistAgyPermissionAllowRule } from "./permissions.ts"
 
 export const SKIP_LABEL = "Skip"
 export const PROCEED_PLAN_LABEL = "Proceed with plan"
@@ -56,6 +57,7 @@ export interface HandleAgyInteractionInput {
   trajectoryId?: string
   interaction: PendingInteraction
   signal?: AbortSignal
+  settingsPath?: string
 }
 
 export interface HandleAgyInteractionResult {
@@ -182,23 +184,29 @@ export function extractQuestionAnswers(result: unknown, expectedCount: number): 
   return undefined
 }
 
+type NativeQuestionToolResult =
+  | { status: "answered"; answers: string[][] }
+  | { status: "aborted" }
+  | { status: "unavailable" }
+  | { status: "dismissed" }
+
 async function runNativeQuestionTool(
   host: OpenCodeInteractionHost,
   sessionID: string,
   questions: OpenCodeQuestionPrompt[],
   signal?: AbortSignal,
-): Promise<string[][] | undefined> {
-  if (signal?.aborted) return undefined
+): Promise<NativeQuestionToolResult> {
+  if (signal?.aborted) return { status: "aborted" }
   const tools = await host.listTools()
   const questionTool = tools.find((candidate) => candidate.id === "question" || candidate.name === "question")
-  if (!questionTool) return undefined
+  if (!questionTool) return { status: "unavailable" }
 
   const session = await host.getSession(sessionID).catch(() => undefined)
   const agentID = typeof session?.agent === "string" && session.agent ? session.agent : "build"
 
   const controller = new AbortController()
   const onAbort = () => controller.abort()
-  if (signal?.aborted) return undefined
+  if (signal?.aborted) return { status: "aborted" }
   signal?.addEventListener("abort", onAbort, { once: true })
 
   try {
@@ -218,27 +226,84 @@ async function runNativeQuestionTool(
         },
       },
     )
-    if (signal?.aborted) return undefined
-    return extractQuestionAnswers(result, questions.length)
+    if (signal?.aborted) return { status: "aborted" }
+    const answers = extractQuestionAnswers(result, questions.length)
+    if (!answers) return { status: "dismissed" }
+    return { status: "answered", answers }
   } catch {
-    return undefined
+    return signal?.aborted ? { status: "aborted" } : { status: "dismissed" }
   } finally {
     signal?.removeEventListener("abort", onAbort)
   }
 }
 
+function permissionChoiceCopy(type: string): {
+  allowLabel: string
+  allowDescription: string
+  denyLabel: string
+  denyDescription: string
+} {
+  switch (type) {
+    case "run_command":
+      return {
+        allowLabel: "Yes, run command",
+        allowDescription: "Allow this command once",
+        denyLabel: "No, cancel",
+        denyDescription: "Deny this command",
+      }
+    case "edit_file":
+      return {
+        allowLabel: "Yes, allow edit",
+        allowDescription: "Allow this edit once",
+        denyLabel: "No, cancel",
+        denyDescription: "Deny this edit",
+      }
+    case "read_file":
+      return {
+        allowLabel: "Yes, allow reading",
+        allowDescription: "Allow reading this file once",
+        denyLabel: "No, cancel",
+        denyDescription: "Deny reading this file",
+      }
+    case "fetch_url":
+      return {
+        allowLabel: "Yes, allow URL",
+        allowDescription: "Allow this URL request once",
+        denyLabel: "No, cancel",
+        denyDescription: "Deny this URL request",
+      }
+    default:
+      return {
+        allowLabel: "Yes, allow",
+        allowDescription: "Allow this action once",
+        denyLabel: "No, cancel",
+        denyDescription: "Deny this action",
+      }
+  }
+}
+
 function buildPermissionQuestionBody(pi: PendingInteraction): string {
   const lines: string[] = []
-  const heading = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`
-  lines.push(heading)
-  if (pi.description?.trim() && pi.description.trim() !== heading) {
-    lines.push(pi.description.trim())
-  }
-  if (pi.target?.trim()) {
-    lines.push(`Target: ${pi.target.trim()}`)
-  }
-  if (pi.toolArguments?.trim()) {
-    lines.push(`Arguments: ${truncateText(pi.toolArguments.trim(), 400)}`)
+  if (pi.type === "run_command") {
+    lines.push("Run this command?")
+    if (pi.target?.trim()) {
+      lines.push(pi.target.trim())
+    }
+    if (pi.description?.trim() && pi.description.trim() !== pi.target?.trim()) {
+      lines.push(pi.description.trim())
+    }
+  } else {
+    const heading = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`
+    lines.push(heading)
+    if (pi.description?.trim() && pi.description.trim() !== heading) {
+      lines.push(pi.description.trim())
+    }
+    if (pi.target?.trim()) {
+      lines.push(`Target: ${pi.target.trim()}`)
+    }
+    if (pi.toolArguments?.trim()) {
+      lines.push(`Arguments: ${truncateText(pi.toolArguments.trim(), 400)}`)
+    }
   }
   if (pi.riskLevel?.trim() || pi.riskReason?.trim()) {
     const risk = [pi.riskLevel?.trim(), pi.riskReason?.trim()].filter(Boolean).join(" — ")
@@ -308,10 +373,26 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       labelMaps.push(labelToOpt)
     }
 
-    const answers = await runNativeQuestionTool(host, sessionID, prompts, signal)
-    if (!answers || signal?.aborted) {
+    const outcome = await runNativeQuestionTool(host, sessionID, prompts, signal)
+    if (outcome.status === "aborted" || signal?.aborted) {
       return { handled: false, cancelled: true, summary: `Cancelled: ${labelTitle}` }
     }
+    if (outcome.status === "unavailable") {
+      return { handled: false, cancelled: false, summary: `Question UI unavailable: ${labelTitle}` }
+    }
+    if (outcome.status === "dismissed") {
+      await client.submitInteraction({
+        cascadeId,
+        trajectoryId,
+        interaction: pi,
+        type: pi.type,
+        target: pi.target || "",
+        skipped: true,
+        source: "opencode-agy-plugin",
+      })
+      return { handled: true, cancelled: true, summary: `Dismissed: ${labelTitle}` }
+    }
+    const answers = outcome.answers
 
     const questionResponses = pi.questions.map((q, i) => {
       const chosenList = (answers[i] ?? []).map((s) => s.trim()).filter(Boolean)
@@ -348,7 +429,8 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
     return { handled: true, summary: `Answered ${pi.questions.length} question(s)` }
   }
 
-  // Interactive native OpenCode `question` prompt (shows agy's own options & allow scopes).
+  // Interactive native OpenCode `question` prompt combining agy CLI choices
+  // (`Yes`, `Persist to settings.json`, `No, cancel`) with OpenCode's `Skip` & write-in.
   const usedLabels = new Set<string>()
   const labelToOption = new Map<string, InteractionOption>()
   const options: OpenCodeQuestionOption[] = []
@@ -361,17 +443,56 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
           { id: "5", text: "Deny", isDeny: true, scope: 0 },
         ]
 
-  for (let i = 0; i < rawOptions.length; i++) {
-    const opt = rawOptions[i]!
-    const label = makeUniqueLabel(opt.text || opt.id, usedLabels, `Option ${i + 1}`)
-    labelToOption.set(label, opt)
-    const hints: string[] = []
-    if (opt.id === pi.defaultOptionId) hints.push("Default")
-    if (opt.isDeny) hints.push("Deny")
+  const allowOptions = rawOptions.filter((o) => !o.isDeny)
+  const denyOptions = rawOptions.filter((o) => o.isDeny)
+  const isStandardTwoChoiceAcp =
+    rawOptions.length === 2 &&
+    allowOptions.length === 1 &&
+    denyOptions.length === 1 &&
+    rawOptions.every((o) => (o.scope ?? (o.isDeny ? 0 : 1)) <= 1) &&
+    rawOptions.every((o) => String(o.kind || "").toLowerCase() !== "allow_always")
+
+  const persistRule = isStandardTwoChoiceAcp ? derivePersistRule(pi) : null
+  let persistLabel = ""
+  const primaryAllowOpt = allowOptions[0] ?? rawOptions[0]!
+  const primaryDenyOpt = denyOptions[0]
+
+  if (isStandardTwoChoiceAcp && primaryDenyOpt) {
+    const copy = permissionChoiceCopy(pi.type)
+    const allowLabel = makeUniqueLabel(copy.allowLabel, usedLabels, copy.allowLabel)
+    labelToOption.set(allowLabel, primaryAllowOpt)
     options.push({
-      label,
-      description: hints.join(" · "),
+      label: allowLabel,
+      description: copy.allowDescription,
     })
+
+    if (persistRule) {
+      persistLabel = makeUniqueLabel(persistRule.label, usedLabels, persistRule.label)
+      options.push({
+        label: persistLabel,
+        description: persistRule.description,
+      })
+    }
+
+    const denyLabel = makeUniqueLabel(copy.denyLabel, usedLabels, copy.denyLabel)
+    labelToOption.set(denyLabel, primaryDenyOpt)
+    options.push({
+      label: denyLabel,
+      description: copy.denyDescription,
+    })
+  } else {
+    for (let i = 0; i < rawOptions.length; i++) {
+      const opt = rawOptions[i]!
+      const label = makeUniqueLabel(opt.text || opt.id, usedLabels, `Option ${i + 1}`)
+      labelToOption.set(label, opt)
+      const hints: string[] = []
+      if (opt.id === pi.defaultOptionId) hints.push("Default")
+      if (opt.isDeny) hints.push("Deny")
+      options.push({
+        label,
+        description: hints.join(" · "),
+      })
+    }
   }
 
   const skipLabel = makeUniqueLabel(SKIP_LABEL, usedLabels, SKIP_LABEL)
@@ -381,21 +502,53 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
   })
 
   const prompt: OpenCodeQuestionPrompt = {
-    header: truncateHeader(pi.title || pi.type.replace(/_/g, " ")),
+    header: truncateHeader(pi.type === "run_command" ? "Command" : pi.title || pi.type.replace(/_/g, " ")),
     question: buildPermissionQuestionBody(pi),
     options,
     ...(pi.isMultiSelect ? { multiple: true } : {}),
   }
 
-  const answers = await runNativeQuestionTool(host, sessionID, [prompt], signal)
-  if (!answers || signal?.aborted) {
+  const outcome = await runNativeQuestionTool(host, sessionID, [prompt], signal)
+  if (outcome.status === "aborted" || signal?.aborted) {
     return { handled: false, cancelled: true, summary: `Cancelled: ${labelTitle}` }
   }
+  if (outcome.status === "unavailable") {
+    return { handled: false, cancelled: false, summary: `Question UI unavailable: ${labelTitle}` }
+  }
+  if (outcome.status === "dismissed") {
+    await client.submitInteraction({
+      cascadeId,
+      trajectoryId,
+      interaction: pi,
+      type: pi.type,
+      optionId: "",
+      allow: false,
+      scope: 0,
+      target: pi.target || "",
+      writeInResponse: "",
+      skipped: true,
+      source: "opencode-agy-plugin",
+    })
+    return { handled: true, cancelled: true, summary: `Dismissed: ${labelTitle}` }
+  }
 
-  const chosenList = (answers[0] ?? []).map((s) => s.trim()).filter(Boolean)
+  const chosenList = (outcome.answers[0] ?? []).map((s) => s.trim()).filter(Boolean)
   const first = chosenList[0]
   if (!first) {
-    return { handled: false, cancelled: true, summary: `Cancelled: ${labelTitle}` }
+    await client.submitInteraction({
+      cascadeId,
+      trajectoryId,
+      interaction: pi,
+      type: pi.type,
+      optionId: "",
+      allow: false,
+      scope: 0,
+      target: pi.target || "",
+      writeInResponse: "",
+      skipped: true,
+      source: "opencode-agy-plugin",
+    })
+    return { handled: true, cancelled: true, summary: `Dismissed: ${labelTitle}` }
   }
 
   if (first === skipLabel) {
@@ -413,6 +566,36 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       source: "opencode-agy-plugin",
     })
     return { handled: true, summary: `Skipped: ${labelTitle}` }
+  }
+
+  if (persistRule && persistLabel && first === persistLabel) {
+    try {
+      persistAgyPermissionAllowRule(persistRule.rule, {
+        ...(input.settingsPath ? { settingsPath: input.settingsPath } : {}),
+      })
+    } catch (err) {
+      console.warn(
+        `[opencode-agy-plugin] failed to persist ${persistRule.rule}: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    await client.submitInteraction({
+      cascadeId,
+      trajectoryId,
+      interaction: pi,
+      type: pi.type,
+      optionId: primaryAllowOpt.id,
+      allow: true,
+      scope: primaryAllowOpt.scope ?? 1,
+      target: pi.target || "",
+      writeInResponse: "",
+      skipped: false,
+      source: "opencode-agy-plugin",
+    })
+    client.scheduleSettingsReload?.()
+    return {
+      handled: true,
+      summary: `Approved & saved ${persistRule.rule}: ${labelTitle}`,
+    }
   }
 
   const matched =
@@ -477,12 +660,12 @@ export async function handleAgyProceed(input: HandleAgyProceedInput): Promise<Ha
     ],
   }
 
-  const answers = await runNativeQuestionTool(host, sessionID, [prompt], signal)
-  if (!answers || signal?.aborted) {
+  const outcome = await runNativeQuestionTool(host, sessionID, [prompt], signal)
+  if (outcome.status !== "answered" || signal?.aborted) {
     return { proceeded: false, cancelled: true }
   }
 
-  const first = (answers[0] ?? []).map((s) => s.trim()).filter(Boolean)[0]
+  const first = (outcome.answers[0] ?? []).map((s) => s.trim()).filter(Boolean)[0]
   if (!first || first === WAIT_FEEDBACK_LABEL) {
     return { proceeded: false }
   }

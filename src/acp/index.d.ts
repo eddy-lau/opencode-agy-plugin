@@ -57,6 +57,7 @@ export function resolveAgyBin(
   fsHooks?: { existsSync?: (p: string) => boolean; homedir?: () => string }
 ): string;
 export function redactText(rawText: string): string;
+export function sanitizeAcpChildEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 export function canonicalizePath(dir: string): string;
 export function toWorkspaceUri(dir: string): string;
 export function fileUriToPath(uriOrPath: string | null | undefined): string | null;
@@ -144,6 +145,7 @@ export interface PendingInteraction {
   riskReason: string;
   rpcRequestId?: string | number;
   toolCallId?: string;
+  toolName?: string;
   elicitationFields?: string[];
   options: InteractionOption[];
   questions: InteractionQuestion[];
@@ -340,6 +342,7 @@ export interface GatewayClient {
   isConnected(): boolean;
   getDangerouslySkipPermissions(): boolean;
   setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;
+  scheduleSettingsReload?(): void;
   getStatus(): Promise<GatewayStatus>;
   listSessions(opts?: { includeArchived?: boolean; cwd?: string }): Promise<SessionSummary[]>;
   getMessages(

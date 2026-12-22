@@ -9,6 +9,7 @@ import {
   type PendingInteraction,
   type SessionSummary,
 } from "./acp/index.js"
+import { derivePersistRule } from "./permissions.ts"
 import type {
   RpcGatewayStatus,
   RpcPendingInteraction,
@@ -72,6 +73,7 @@ export function sanitizeSessionSummaryForRpc(s: SessionSummary, matchRank?: numb
 }
 
 export function sanitizeInteractionForRpc(pi: PendingInteraction): RpcPendingInteraction {
+  const persistRule = derivePersistRule(pi) ?? undefined
   return compactOptional({
     key: pi.key,
     type: pi.type,
@@ -112,6 +114,7 @@ export function sanitizeInteractionForRpc(pi: PendingInteraction): RpcPendingInt
     isMultiSelect: Boolean(pi.isMultiSelect),
     riskLevel: pi.riskLevel || undefined,
     riskReason: pi.riskReason || undefined,
+    persistRule,
   })
 }
 

@@ -60,6 +60,23 @@ export function resolveAgyBin(explicit, env = process.env, fsHooks = {}) {
 }
 
 /**
+ * Returns a shallow copy of `env` with all `HERDR_*` variables removed
+ * (case-insensitive). Prevents child `agy` processes from inheriting Herdr
+ * pane/socket context and registering a conflicting Herdr agent source.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function sanitizeAcpChildEnv(env = process.env) {
+  const out = {};
+  if (!env || typeof env !== "object") return out;
+  for (const key of Object.keys(env)) {
+    if (/^HERDR_/i.test(key)) continue;
+    out[key] = env[key];
+  }
+  return out;
+}
+
+/**
  * Redacts sensitive query parameters and bearer/API-key tokens inside URLs or error text.
  *
  * @param {string} rawText

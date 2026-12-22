@@ -210,6 +210,7 @@ export interface AgyProviderSdkOptions {
 export interface AgyProviderSdk {
   languageModel(modelId: string): LanguageModelV3
   chat(modelId: string): LanguageModelV3
+  abortSessionTurn(sessionID: string): boolean
 }
 
 interface TrackedAgyTool {
@@ -633,17 +634,25 @@ export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProvide
   const sharedSyncState: SharedModeSyncState = {
     lastAgentBySession: new Map(),
     lastVariantBySession: new Map(),
+    activeAbortBySession: new Map(),
   }
   const makeModel = (modelId: string): LanguageModelV3 => new AgyLanguageModel(modelId, options, sharedSyncState)
   return {
     languageModel: makeModel,
     chat: makeModel,
+    abortSessionTurn(sessionID: string): boolean {
+      const fn = sharedSyncState.activeAbortBySession.get(sessionID)
+      if (!fn) return false
+      fn()
+      return true
+    },
   }
 }
 
 interface SharedModeSyncState {
   lastAgentBySession: Map<string, string>
   lastVariantBySession: Map<string, string>
+  activeAbortBySession: Map<string, () => void>
 }
 
 /**
@@ -665,6 +674,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     this.modeSync = modeSync ?? {
       lastAgentBySession: new Map(),
       lastVariantBySession: new Map(),
+      activeAbortBySession: new Map(),
     }
   }
 
@@ -890,12 +900,25 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
     let closed = false
     let finished = false
+    let abortedExternally = false
     let watcher: CascadeWatcher | null = null
     let activeCascadeId = ""
     let settleTimer: ReturnType<typeof setTimeout> | null = null
     let startTimer: ReturnType<typeof setTimeout> | null = null
     let activeInteraction: { key: string; abort: AbortController } | null = null
     let activeProceed: { uri: string; abort: AbortController } | null = null
+    let registeredAbortHandler: (() => void) | null = null
+
+    const unregisterSessionAbort = () => {
+      if (
+        sessionID &&
+        registeredAbortHandler &&
+        modeSync.activeAbortBySession.get(sessionID) === registeredAbortHandler
+      ) {
+        modeSync.activeAbortBySession.delete(sessionID)
+      }
+      registeredAbortHandler = null
+    }
 
     const clearTimers = () => {
       if (settleTimer) {
@@ -1073,6 +1096,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
         const finalize = (rawReason: string, snap?: MessagesPayload | null) => {
           if (finished || closed) return
           finished = true
+          unregisterSessionAbort()
           stopEverything()
           if (onAbort) {
             options.abortSignal?.removeEventListener("abort", onAbort)
@@ -1130,8 +1154,28 @@ export class AgyLanguageModel implements LanguageModelV3 {
         emit({ type: "stream-start", warnings: [] })
         emit({ type: "response-metadata", id: completionId, timestamp, modelId })
 
+        let lastSnapshot: MessagesPayload | null = null
+
+        const triggerTurnAbort = () => {
+          abortedExternally = true
+          if (finished || closed) return
+          const targetCascade =
+            activeCascadeId || (sessionID ? opts.sessionMap.getBySession(sessionID)?.cascadeId || "" : "")
+          if (targetCascade) {
+            const stopCall = () => void opts.client.stopCascade(targetCascade).catch(() => {})
+            if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
+            else stopCall()
+          }
+          finalize("aborted", lastSnapshot)
+        }
+
+        if (sessionID) {
+          registeredAbortHandler = triggerTurnAbort
+          modeSync.activeAbortBySession.set(sessionID, triggerTurnAbort)
+        }
+
         const runTurn = async () => {
-          if (options.abortSignal?.aborted) {
+          if (options.abortSignal?.aborted || abortedExternally) {
             finalize("aborted", null)
             return
           }
@@ -1303,20 +1347,14 @@ export class AgyLanguageModel implements LanguageModelV3 {
             return
           }
 
-          if (options.abortSignal?.aborted || closed) {
+          if (options.abortSignal?.aborted || abortedExternally || closed) {
             if (activeCascadeId) void opts.client.stopCascade(activeCascadeId).catch(() => {})
             finalize("aborted", null)
             return
           }
 
           onAbort = () => {
-            if (finished || closed) return
-            if (activeCascadeId) {
-              const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
-              if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)
-              else stopCall()
-            }
-            finalize("aborted", lastSnapshot)
+            triggerTurnAbort()
           }
           options.abortSignal?.addEventListener("abort", onAbort, { once: true })
 
@@ -1329,7 +1367,6 @@ export class AgyLanguageModel implements LanguageModelV3 {
           const promptedProceedUris = new Set<string>()
           let lastNotifiedTitle = ""
           let lastObservedMaxTokens = 0
-          let lastSnapshot: MessagesPayload | null = null
           let sawActivity = iosSync
           let emittedAssistantOutput = false
           let lastAgentMsgId = ""
@@ -1931,6 +1968,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
         void (opts.traffic && sessionID ? opts.traffic.runWithSession(sessionID, runTurn) : runTurn())
       },
       cancel() {
+        unregisterSessionAbort()
         if (!finished && activeCascadeId) {
           const stopCall = () => void opts.client.stopCascade(activeCascadeId).catch(() => {})
           if (opts.traffic && sessionID) opts.traffic.runWithSession(sessionID, stopCall)

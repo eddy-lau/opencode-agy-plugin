@@ -2,6 +2,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { formatRpcError, type RpcGatewayStatus, type RpcSessionBindingState } from "../rpc.ts"
 import { copyToClipboard } from "./clipboard.ts"
+import { createClickHandlers } from "./mouse.ts"
 import { createTypedAgyRpc } from "./rpc-client.ts"
 
 const SLOT_POLL_INTERVAL_MS = 20_000
@@ -145,11 +146,12 @@ export function AgyPromptFooterSlot(props: {
   }
 
   const fg = () => (skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted)
+  const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"))
 
   return (
     <Show when={isAgyModel()}>
-      <box flexShrink={0} onMouseDown={() => context.keymap.dispatch("agy.traffic")}>
-        <text fg={fg()} wrapMode="none">{` · ${label()}`}</text>
+      <box flexShrink={0} onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
+        <text fg={fg()} wrapMode="none" selectable={false}>{` · ${label()}`}</text>
       </box>
     </Show>
   )
@@ -272,38 +274,52 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
     return binding()?.mode || "default"
   }
 
+  const openClick = createClickHandlers(() => context.keymap.dispatch("agy.open"))
+  const attachClick = createClickHandlers(() => context.keymap.dispatch("agy.open"))
+  const restoreClick = createClickHandlers(() => void restorePermissions())
+  const copyClick = createClickHandlers(() => void copyAttachCmd())
+  const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"))
+  const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"))
+
   return (
     <box flexDirection="column" paddingLeft={1} paddingRight={1} marginTop={1}>
-      <box onMouseDown={() => context.keymap.dispatch("agy.open")}>
-        <text fg={stateColor()}>{label()}</text>
+      <box onMouseDown={openClick.onMouseDown} onMouseUp={openClick.onMouseUp}>
+        <text fg={stateColor()} selectable={false}>{label()}</text>
       </box>
       <Show when={skipPermissions()}>
-        <box onMouseDown={() => void restorePermissions()}>
-          <text fg={context.theme.text.feedback.warning.base}>⚠ skip-perms (click to restore)</text>
+        <box onMouseDown={restoreClick.onMouseDown} onMouseUp={restoreClick.onMouseUp}>
+          <text fg={context.theme.text.feedback.warning.base} selectable={false}>
+            ⚠ skip-perms (click to restore)
+          </text>
         </box>
       </Show>
       <Show
         when={isAgyActive()}
         fallback={
-          <box onMouseDown={() => context.keymap.dispatch("agy.open")}>
-            <text fg={context.theme.text.faint}>/agy to attach</text>
+          <box onMouseDown={attachClick.onMouseDown} onMouseUp={attachClick.onMouseUp}>
+            <text fg={context.theme.text.faint} selectable={false}>/agy to attach</text>
           </box>
         }
       >
         <Show when={binding()?.cascadeId}>
           {(cid) => (
-            <box onMouseDown={() => void copyAttachCmd()}>
-              <text fg={context.theme.text.muted}>{`session ${cid().slice(0, 8)} (click to copy)`}</text>
+            <box onMouseDown={copyClick.onMouseDown} onMouseUp={copyClick.onMouseUp}>
+              <text fg={context.theme.text.muted} selectable={false}>
+                {`session ${cid().slice(0, 8)} (click to copy)`}
+              </text>
             </box>
           )}
         </Show>
-        <box onMouseDown={() => context.keymap.dispatch("agy.mode")}>
-          <text fg={activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint}>
+        <box onMouseDown={modeClick.onMouseDown} onMouseUp={modeClick.onMouseUp}>
+          <text
+            fg={activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint}
+            selectable={false}
+          >
             {`mode: ${activeMode()} (/agy-mode)`}
           </text>
         </box>
-        <box onMouseDown={() => context.keymap.dispatch("agy.traffic")}>
-          <text fg={context.theme.text.faint}>open /agy-traffic</text>
+        <box onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
+          <text fg={context.theme.text.faint} selectable={false}>open /agy-traffic</text>
         </box>
       </Show>
     </box>
@@ -338,10 +354,12 @@ export function AgyHomeFooterSlot() {
     return context.theme.text.muted
   }
 
+  const openClick = createClickHandlers(() => context.keymap.dispatch("agy.open"))
+
   return (
     <Show when={summaryText()}>
-      <box flexShrink={0} onMouseDown={() => context.keymap.dispatch("agy.open")}>
-        <text fg={fg()} wrapMode="none">{` · ${summaryText()}`}</text>
+      <box flexShrink={0} onMouseDown={openClick.onMouseDown} onMouseUp={openClick.onMouseUp}>
+        <text fg={fg()} wrapMode="none" selectable={false}>{` · ${summaryText()}`}</text>
       </box>
     </Show>
   )

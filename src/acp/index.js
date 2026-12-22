@@ -29,6 +29,7 @@ export {
   fileUriToPath,
   redactText,
   resolveAgyBin,
+  sanitizeAcpChildEnv,
   toWorkspaceUri,
 } from "./url.js";
 export { createCascadeWatcher } from "./watcher.js";

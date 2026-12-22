@@ -1,6 +1,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type { RpcPendingInteractionState } from "../rpc.ts"
+import { createClickHandlers } from "./mouse.ts"
 import { createTypedAgyRpc, truncate } from "./rpc-client.ts"
 
 export interface PendingActionSlotProps {
@@ -95,6 +96,10 @@ export function AgyPendingActionSlot(props: PendingActionSlotProps) {
       const curCid = pending()?.cascadeId
       if (data.sessionID === curSid || (curCid && data.cascadeId === curCid)) {
         setPending(null)
+        if (curSid) {
+          context.data.session.form.invalidate(curSid)
+          void context.data.session.form.sync(curSid).catch(() => {})
+        }
       }
     })
 
@@ -137,6 +142,8 @@ export function AgyPendingActionSlot(props: PendingActionSlotProps) {
     return null
   })
 
+  const openApprovalClick = createClickHandlers(() => props.onOpenApproval(props.sessionID))
+
   return (
     <Show when={bannerInfo()}>
       {(info) => (
@@ -150,15 +157,16 @@ export function AgyPendingActionSlot(props: PendingActionSlotProps) {
           border
           borderColor={context.theme.text.feedback.warning.base}
           backgroundColor={context.theme.background.feedback.warning.base}
-          onMouseDown={() => props.onOpenApproval(props.sessionID)}
+          onMouseDown={openApprovalClick.onMouseDown}
+          onMouseUp={openApprovalClick.onMouseUp}
         >
-          <text fg={context.theme.text.feedback.warning.base} wrapMode="none">
+          <text fg={context.theme.text.feedback.warning.base} wrapMode="none" selectable={false}>
             {truncate(
               `⚑ agy waiting: ${info().headline}${info().risk ? ` [${info().risk}]` : ""}${info().detail ? ` — ${info().detail}` : ""}`,
               92,
             )}
           </text>
-          <text fg={context.theme.text.action.primary.base} flexShrink={0} wrapMode="none">
+          <text fg={context.theme.text.action.primary.base} flexShrink={0} wrapMode="none" selectable={false}>
             {"[click or /agy-approve]"}
           </text>
         </box>

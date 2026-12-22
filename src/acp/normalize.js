@@ -168,6 +168,7 @@ export function normalizePendingInteraction(raw, fallbackTrajectoryId = "") {
     riskReason: String(raw.riskReason || ""),
     ...(raw.rpcRequestId !== undefined ? { rpcRequestId: raw.rpcRequestId } : {}),
     ...(raw.toolCallId ? { toolCallId: String(raw.toolCallId) } : {}),
+    ...(raw.toolName ? { toolName: String(raw.toolName) } : {}),
     ...(Array.isArray(raw.elicitationFields) ? { elicitationFields: raw.elicitationFields } : {}),
     options,
     questions,
