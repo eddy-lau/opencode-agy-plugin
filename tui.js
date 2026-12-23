@@ -1970,10 +1970,17 @@ function AgyPromptFooterSlot(props) {
     });
   });
   const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions);
+  const isRunning = () => Boolean(props.sessionID && context.data.session.status(props.sessionID) === "running");
+  const compact = () => isRunning() || !props.showDetails;
   const label = () => {
+    if (compact()) {
+      return skipPermissions() ? "!skip" : "agy";
+    }
     const cid = binding()?.cascadeId;
-    const base = cid ? `agy:${cid.slice(0, 8)}` : "agy";
-    return skipPermissions() ? `${base} [skip-perms]` : base;
+    if (skipPermissions()) {
+      return cid ? `!skip:${cid.slice(0, 8)}` : "!skip";
+    }
+    return cid ? `agy:${cid.slice(0, 8)}` : "agy";
   };
   const fg = () => skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted;
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
@@ -1984,7 +1991,7 @@ function AgyPromptFooterSlot(props) {
     get children() {
       var _el$ = _$createElement2("box"), _el$2 = _$createElement2("text");
       _$insertNode2(_el$, _el$2);
-      _$setProp2(_el$, "flexShrink", 0);
+      _$setProp2(_el$, "flexShrink", 1);
       _$setProp2(_el$2, "wrapMode", "none");
       _$setProp2(_el$2, "selectable", false);
       _$insert2(_el$2, () => ` \xB7 ${label()}`);

@@ -264,11 +264,19 @@ export function AgyPromptFooterSlot(props: {
   })
 
   const skipPermissions = () => Boolean(binding()?.skipPermissions ?? sharedStatus()?.skipPermissions)
+  const isRunning = () =>
+    Boolean(props.sessionID && context.data.session.status(props.sessionID) === "running")
+  const compact = () => isRunning() || !props.showDetails
 
   const label = () => {
+    if (compact()) {
+      return skipPermissions() ? "!skip" : "agy"
+    }
     const cid = binding()?.cascadeId
-    const base = cid ? `agy:${cid.slice(0, 8)}` : "agy"
-    return skipPermissions() ? `${base} [skip-perms]` : base
+    if (skipPermissions()) {
+      return cid ? `!skip:${cid.slice(0, 8)}` : "!skip"
+    }
+    return cid ? `agy:${cid.slice(0, 8)}` : "agy"
   }
 
   const fg = () => (skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted)
@@ -276,7 +284,7 @@ export function AgyPromptFooterSlot(props: {
 
   return (
     <Show when={isAgyModel()}>
-      <box flexShrink={0} onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
+      <box flexShrink={1} onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
         <text fg={fg()} wrapMode="none" selectable={false}>{` · ${label()}`}</text>
       </box>
     </Show>
