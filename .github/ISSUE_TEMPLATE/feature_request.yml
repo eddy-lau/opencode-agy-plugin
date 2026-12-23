@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest an improvement or new capability for opencode-agy-plugin
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: `opencode-agy-plugin` maintains a strict thin-ACP-UI compliance boundary (official `agy acp` only, zero client-side auto-approval, zero prompt/tool hijacking). See `docs/ecosystem-and-compliance.md`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What workflow or pain point does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd expect this to work inside OpenCode.
+    validations:
+      required: true
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: Compliance check
+      options:
+        - label: This feature keeps reasoning, tools, permissions, and auth inside official `agy acp` (no client-side auto-approval or raw-model proxying).
+          required: true

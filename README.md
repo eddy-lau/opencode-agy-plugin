@@ -1,104 +1,158 @@
+<div align="center">
+
 # opencode-agy-plugin
 
-OpenCode V2 plugin that brings **Antigravity CLI (`agy`)** directly into **OpenCode's 100% native built-in session TUI** via Google Antigravity's official **Agent Client Protocol (`agy acp`)** over `stdio`.
+**Use Google Antigravity (`agy`) natively inside OpenCode's built-in TUI — over Google's official `agy acp` protocol.**
 
-Zero third-party gateway daemons, zero undocumented internal RPCs, zero credential/token scraping, and zero client-side auto-approval.
+Zero third-party gateway daemons · Zero OAuth scraping · Zero client-side auto-approval · First-class Herdr compatibility
 
-## Features
+[![CI](https://github.com/eddy-lau/opencode-agy-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/eddy-lau/opencode-agy-plugin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![OpenCode V2 Plugin](https://img.shields.io/badge/OpenCode-V2%20Plugin-111827)](docs/getting-started.md)
+[![Protocol: Official agy acp](https://img.shields.io/badge/Protocol-Official%20agy%20acp-10b981)](docs/ecosystem-and-compliance.md)
+[![Herdr Compatible](https://img.shields.io/badge/Herdr-Full%20Lifecycle-8b5cf6)](#built-for-herdr)
 
-- **100% official `agy acp` transport (`src/acp/`):** Pure-ESM zero-dependency JSON-RPC 2.0 over `stdio` client (Node 20+ & Bun, no `Bun.*` APIs) launching an owned `agy acp` subprocess (cleaned up on plugin dispose) plus official `agy models`, `agy usage --json`, and `agy conversations clean --yes <id>`. Uses fast ACP `session/resume` (falling back to `session/load`) to avoid redundant history replays, supports `additionalDirectories`, `configOptions` (`thought_level`), `authenticate`/`logout`, and strictly opt-in `mcpServers` forwarding. Conversations remain saved natively in `~/.gemini/antigravity-cli`.
-- **Strict UI-only display & input boundary:** All agent reasoning, tool execution, permission rules, hooks, and context compaction stay inside Antigravity (`agy`). The plugin strips OpenCode's system prompts and tool schemas (`event.system.length = 0`, `event.tools = {}`), drops synthetic `<system-reminder>`-only turns, rejects raw/non-session `doGenerate()` and OpenCode child subagent (`parentID`) calls, and never autonomously approves permissions or sends `/compact`.
-- **Native OpenCode session TUI (`agy/*` provider):** Registers an in-process AI SDK v3 UI-bridge provider (`aisdk:opencode-agy-plugin`, `capabilities: { tools: false, input: ["text", "image", "audio", "pdf"] }`) exposing `agy/default` plus all live canonical models from `agy models` / ACP. Forwards pasted/attached images, audio, PDFs, embedded text/binary resources, and resource links as official ACP `ContentBlock`s (enforcing ACP's 20 MiB / 30 MiB limits). Streams thinking (`reasoning-delta`), ACP `tool_call`/`tool_call_update` with inline unified edit diffs and command/tool outputs mapped onto OpenCode's native built-in tool widgets (`read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent`), raw markdown replies, live `usage_update` context occupancy (`used`/`size`/`turnUsage`), live mid-turn steering, native OpenCode `/fork` → ACP `session/fork`, and abort → ACP `session/cancel`.
-- **Native session attach, history import & lifecycle (`/agy`):** Attaching an existing Antigravity CLI conversation imports prior turns directly as native OpenCode multi-turn messages (`User`, `Assistant` with reasoning/tools/text, `Idle`, and real context token counts) via `experimental.session.import`, with automatic zero-LLM read-only Markdown recap fallback (`x-agy-replay`). The `/agy` picker includes inline footer actions (`ctrl+f` Fork via `session/fork`, `ctrl+y` Copy `agy --resume` command, `ctrl+d` Delete with confirmation), and deleting an OpenCode session (`session.deleted`) automatically unbinds it from `sessions.json` and calls `session/close` while preserving the Antigravity conversation on disk.
-- **Live ACP slash commands, skills, thinking effort & elicitation forms:** Advertises `clientCapabilities.elicitation.form` (strictly omitting `fs`/`terminal`) for typed JSON-Schema question forms, automatically reloads OpenCode's `/agy:*` command menu whenever `agy acp` sends `available_commands_update` (built-in commands + all installed user skills), and exposes ACP `configOptions` (`thought_level`: `low`/`medium`/`high`/`xhigh`) via `/agy-effort` (alias `/agy-thought`) and a clickable `effort:` sidebar row.
-- **Official ACP mode controls (1-to-1 `Shift+Tab` + `Ctrl+T` + `/agy-mode`):** `Shift+Tab` owns `Build` ↔ `Plan` (keeping `agy/*` pinned and clearing the execution variant in `Plan`), `Ctrl+T` cycles execution permission levels on `agy/*` models in `Build` mode (`default` → `accept-edits` → `auto`, disabled in `Plan` mode), and `/agy-mode` switches any of the 4 official ACP modes directly while keeping OpenCode's agent and variant 1-to-1 in sync.
-- **Strictly interactive approval UI (with `agy` CLI choice parity, rule manager & explicit opt-in `--dangerously-skip-permissions`):** By default `agy acp` runs with interactive approvals routed into OpenCode's native `question` modal (`Yes, run command`, optional `Yes, and always allow ... (Persist to settings.json)` backed by atomic `~/.gemini/antigravity-cli/settings.json` rule persistence + idle subprocess reload, `No, cancel`, and steering `Type your own answer`; `Esc` dismisses/cancels cleanly), backed by a resilient `session.composer.top` warning banner, `/agy-approve`, and `/agy-permissions` to view/remove persisted `allow`/`deny`/`ask` rules. Users can also explicitly opt in to Google's official `agy acp --dangerously-skip-permissions` flag via `/agy dangerously-skip-permissions` (or `dangerouslySkipPermissions: true` in `opencode.json` plugin options) and restore normal interactive permissions anytime via `/agy dangerously-skip-permissions off` or clicking `⚠ skip-perms (click to restore)` in the sidebar (which appears only while skip-permissions is active to avoid accidental clicks). Zero client-side auto-approval is ever performed — see [Ecosystem & Compliance Analysis](docs/ecosystem-and-compliance.md) for why permission bypass must remain owned by `agy`.
-- **In-TUI auth, artifact viewer (`/artifact`), sidebar account quota & plan tier, and raw ACP traffic inspector (`/agy-traffic`):** Supports official ACP `/agy-login` (`oauth-personal`, `gemini-api-key`, `agent-platform`) and `/agy-logout` directly inside OpenCode, plus `/artifact` (alias `/agy-artifact`) to browse and read Markdown plans, walkthroughs, and other Antigravity artifacts from `~/.gemini/antigravity-cli/brain/<cascadeId>/` in a native side/fullscreen panel (styled Markdown + raw toggle, `n`/`p` navigation, copy content/path). Displays the active Antigravity plan tier (e.g. `Usage ↻ · Google AI Ultra`) alongside live 5-hour and 7-day account quota bars with reset countdowns (`agy usage --json`) in the sidebar (click to refresh), plus a native `session.panel` pane streaming redacted `agy acp` JSON-RPC wire frames (`acp` layer, with base64 blobs and sensitive env/header values redacted) and AI SDK stream events (`aisdk` layer) with explicit two-sided direction badges (`aisdk → acp`, `aisdk ← acp`, `oc → aisdk`, `oc ← aisdk`) and a compact `· agy:<id>` / `· !skip` pill in `prompt.footer.status`.
-- **Herdr compatibility (primary goal):** Because `agy/*` runs inside OpenCode's native built-in session route, OpenCode's own `herdr:opencode` v13 integration tracks `idle` ↔ `working` ↔ `blocked` and the `ses_...` session identity with full lifecycle hook authority, while `HERDR_*` env stripping keeps child `agy` processes from firing `herdr:antigravity_cli` reports on the same pane; approval form re-sync/cancel keeps Herdr's blocker state aligned. See [Herdr Compatibility](docs/ecosystem-and-compliance.md#herdr-compatibility-primary-goal).
+[Highlights](#highlights) · [Built for Herdr](#built-for-herdr) · [Quick Start](#quick-start) · [Documentation](docs/README.md) · [Compliance](docs/ecosystem-and-compliance.md) · [Contributing](CONTRIBUTING.md)
 
-## Prerequisites
+<br />
 
-- **Antigravity CLI (`agy`)** installed and signed in (`agy --version`; sign in via `agy`, `agy acp --login`, or in-TUI `/agy-login`).
-- **Bun** (for OpenCode V2 plugins, tests, and rebuilding `tui.js`).
+<img src="docs/assets/demo.gif" alt="opencode-agy-plugin live demo in OpenCode TUI" width="900" />
 
-## Install & Setup
+<sub><i>Live recording: 1-to-1 ACP mode switching (<code>Shift+Tab</code> / <code>Ctrl+T</code>), interactive edit &amp; command approval modals with <code>settings.json</code> persistence, live context/cache stats, and real-time plan tier &amp; 5h/7d quota bars.</i></sub>
 
-### Local plugin symlink
+</div>
 
-```bash
-bun install
-ln -sfn /Volumes/Orico/Projects/Personal/opencode-agy-plugin ~/.config/opencode/plugins/opencode-agy-plugin
+---
+
+## Why `opencode-agy-plugin`?
+
+- **100% Native OpenCode TUI** — Runs `agy/*` right inside OpenCode's built-in session view. Keep native markdown streaming, inline unified diffs, `/fork`, multimodal attachments, live mid-turn steering, and native `herdr:opencode` tracking without switching to a separate wrapper UI.
+- **Strictly Compliant by Design** — Talks exclusively to Google's unmodified `agy acp` binary over `stdio` JSON-RPC 2.0 (matching official ACP editor clients like Zed and JetBrains on the wire). Reasoning, tools, auth, approvals, and compaction stay 100% inside `agy` with zero client-side auto-approval.
+- **Works Across Every Antigravity Plan & Region** — Supports Free, Plus, Pro, Ultra, Google Workspace, and Enterprise plans across all Antigravity-supported territories (including regions excluded from the Gemini API pilot such as Hong Kong and Macau), with access to every model on your plan (Gemini, Claude, Orchestrator) and resumable `~/.gemini/antigravity-cli` conversations.
+
+---
+
+## Highlights
+
+- **Native Session UX (`agy/*`)** — Streams Antigravity thinking, tool calls with inline unified diffs and outputs (mapped to native `read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent` widgets), multimodal images/audio/PDFs, live mid-turn steering, and native `/fork` → ACP `session/fork`.
+- **1-to-1 Official ACP Modes & Effort** — `Shift+Tab` toggles `Build` ↔ `Plan` without yanking your active `agy/*` model; `Ctrl+T` cycles `Build` execution levels (`default` → `accept-edits` → `auto`); `/agy-mode` and `/agy-effort` (clickable in the sidebar) stay 1-to-1 in sync.
+- **Resumable Sessions & Native History Import (`/agy`)** — Browse, attach, fork (`ctrl+f`), copy `agy --resume` (`ctrl+y`), or delete (`ctrl+d`) saved Antigravity CLI conversations via fast ACP `session/resume`, importing prior turns natively into OpenCode.
+- **Built-In Artifact Viewer (`/artifact`) + `opencode-file-viewer` Auto-Integration** — Browse Markdown plans, walkthroughs, images, and PDFs from `~/.gemini/antigravity-cli/brain/<id>/` directly in OpenCode (see [companion plugin](#supercharge-artifact-with-opencode-file-viewer) below).
+- **Strictly Interactive Approvals, Rule Manager & In-TUI Auth** — Routes permissions and typed elicitation forms to OpenCode's native `question` modal (`Yes`, atomic `Persist to settings.json`, `No, cancel`, write-in steering, `Esc` cancel), backed by `/agy-permissions`, `/agy-login`, `/agy-logout`, and strictly opt-in `/agy dangerously-skip-permissions`.
+- **Live Skills, Sidebar Quota & Redacted Traffic Inspector** — Automatically reloads all live ACP slash commands and installed skills under `/agy:*`, displays your plan tier + 5h/7d quota bars in the sidebar, and streams redacted ACP/AI SDK frames in `/agy-traffic`.
+
+---
+
+## Built for Herdr
+
+First-class **[Herdr](https://herdr.dev)** compatibility is a primary goal of `opencode-agy-plugin`, not an afterthought.
+
+<div align="center">
+
+<img src="docs/assets/herdr-demo.gif" alt="Live Herdr lifecycle tracking with opencode-agy-plugin" width="900" />
+
+<sub><i>Live recording inside Herdr: watch the left sidebar transition cleanly <code>○ idle</code> → <code>● working</code> → <code>● blocked</code> (on <code>agy</code> approval modal) → <code>● working</code> → <code>○ idle</code> under <code>agents · opencode</code> with zero split-brain.</i></sub>
+
+</div>
+
+- **Full-lifecycle hook authority (`idle` ↔ `working` ↔ `blocked`):** Because `agy/*` runs on OpenCode's native built-in session route, Herdr's `herdr:opencode` integration tracks every state transition directly via hooks (`screen_detection_skipped: true`) instead of relying on native `antigravity-cli` screen detection.
+- **Zero split-brain pane ownership:** Child `agy` processes have all `HERDR_*` environment variables stripped automatically, preventing `agy acp` from registering a competing `herdr:antigravity_cli` agent on the same pane.
+- **Reliable unblock & workspace resume:** Approval form cache re-sync clears blocked indicators cleanly on resolution, and durable `ses_...` ↔ `agy` bindings reattach your exact conversation via fast ACP `session/resume` when Herdr resumes a workspace.
+
+Read the full technical deep dive and verification evidence in **[Herdr Compatibility](docs/ecosystem-and-compliance.md#herdr-compatibility-primary-goal)**.
+
+---
+
+## Supercharge `/artifact` with `opencode-file-viewer`
+
+Pair `opencode-agy-plugin` with **[`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer)** for the best artifact-review experience inside OpenCode — **zero configuration and zero hard dependency**:
+
+- **Automatic runtime integration:** When `opencode-file-viewer` is installed, `/artifact` detects `fileviewer.view` automatically and opens Antigravity plans, walkthroughs, and screenshots in `opencode-file-viewer`.
+- **Rich native TUI rendering:** Unlocks native OpenTUI Markdown, Tree-sitter syntax-highlighted code blocks, and inline viewing for **PNG/images, PDFs, DOCX, PPTX, and XLSX** artifacts right in your terminal.
+- **Zero-dependency built-in fallback:** Without `opencode-file-viewer` (or anytime via `/artifact builtin` / `ctrl+a`), `/artifact` seamlessly uses the built-in `ArtifactPane` side/fullscreen panel (with `v` to hand off to `opencode-file-viewer`).
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Antigravity CLI (`agy`)** installed and signed in (`agy --version`; sign in via `agy`, `agy acp --login`, or `/agy-login`).
+- **OpenCode V2** and **Bun**.
+
+### Install via `opencode.json` (Recommended)
+
+Add `opencode-agy-plugin` — and optionally [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) for rich `/artifact` rendering — to `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "plugin": [
+    "github:eddy-lau/opencode-agy-plugin",
+    "github:eddy-lau/opencode-file-viewer"
+  ]
+}
 ```
-
-*(Avoid listing the same local plugin in `opencode.json` as well.)*
 
 Then restart OpenCode (`opencode service restart`) or run `/reload`.
 
-### Git / remote install (`opencode.json`)
-
-Because the repository root exports `.`, `./tui`, `./rpc`, and `./acp` with precompiled `tui.js`, it can also be referenced directly as a git plugin spec (e.g. `github:eddy-lau/opencode-agy-plugin`).
-
-## Sidebar & Status Indicators
-
-When an `agy/*` session is active, the OpenCode sidebar displays:
-- **Gateway summary (`agy: …`)** — clickable to open `/agy`.
-- **`⚠ skip-perms (click to restore)`** — shown only when `--dangerously-skip-permissions` is active; click to restore normal interactive permissions.
-- **`session <id> (click to copy)`** — copies `agy --resume <id>` (with `--dangerously-skip-permissions` if active).
-- **`mode: <mode> (/agy-mode)`** — clickable to switch official ACP mode (`default`, `accept-edits`, `auto`, `plan`).
-- **`effort: <level> (/agy-effort)`** — clickable to set ACP `thought_level` (`low`, `medium`, `high`, `xhigh`).
-- **`/agy-traffic · /artifact`** — opens the raw ACP + AI SDK traffic inspector or the session's Antigravity artifact viewer side pane.
-- **`Usage ↻ · <plan tier>`** — live 5h/7d account quota bars and reset countdowns (`agy usage --json`; click to refresh; tier appears once `agy acp` opens a session).
-
-## Commands & Shortcuts
-
-- `/models` → pick `agy/default` or any `agy/<model>` directly in OpenCode's native session view.
-- `Ctrl+T` (on any `agy/*` model in `Build` mode) → cycle `Build` execution permission levels (`default` → `accept-edits` → `auto` → `default`) without affecting non-`agy` models; disabled while in `Plan` mode.
-- `Shift+Tab` (`Build` ↔ `Plan`) → stays on your active `agy/*` model; entering `Plan` clears the execution variant (`Plan · Antigravity`), and returning to `Build` restores your saved execution mode (`default`, `accept-edits`, or `auto`).
-- `/agy-mode [default|accept-edits|auto|plan]` → open a mode picker or switch official `agy acp` mode directly, keeping OpenCode's `Build`/`Plan` agent and execution variant 1-to-1 in sync.
-- `/agy-effort [low|medium|high|xhigh]` *(alias `/agy-thought`)* → open the thinking-level picker or set ACP `thought_level` directly (works before Turn 1 or live mid-session; also clickable in the sidebar `effort:` row).
-- `/agy [new|<id-prefix>|dangerously-skip-permissions [off]]` → opens OpenCode's native `dialog.select` session picker over saved Antigravity CLI conversations and opens/attaches directly inside OpenCode's built-in session view (importing prior turns natively via `experimental.session.import`, with automatic zero-LLM Markdown recap fallback).
-  - Inline picker actions: `ctrl+f` **Fork** (ACP `session/fork` + open forked session), `ctrl+y` **Copy cmd** (copies `agy --resume <id>`), `ctrl+d` **Delete** (confirmation dialog + `agy conversations clean --yes <id>`).
-  - `/agy dangerously-skip-permissions` (already in an `agy/*` session) → restarts the single `agy acp` subprocess in place with official `--dangerously-skip-permissions` and keeps you in your current conversation (equivalent to `/exit` → `agy -c --dangerously-skip-permissions`).
-  - `/agy dangerously-skip-permissions` (on Home or a non-`agy` session) → enables `--dangerously-skip-permissions` on `agy acp` and opens the `/agy` session picker (select `[+ New agy session]` for a fresh session, or pick an existing conversation).
-  - `/agy dangerously-skip-permissions off` (or click `⚠ skip-perms (click to restore)` in the sidebar) → restarts `agy acp` back to normal interactive permissions cleanly in place.
-  - Deleting an OpenCode session automatically unbinds it in `sessions.json` and calls `session/close` while preserving the Antigravity CLI conversation on disk.
-- Native `/fork` → clones the bound Antigravity conversation via official ACP `session/fork` (preserving full conversation history and active mode).
-- **Mid-turn steering** → sending a follow-up prompt while `agy` is actively working forwards it live into the running turn via concurrent ACP `session/prompt` (when not blocked on a permission prompt).
-- `/agy-approve` → open a modal to explicitly answer a pending `agy` permission prompt or question.
-- `/agy-permissions` → list and remove saved `allow`/`deny`/`ask` permission rules in `~/.gemini/antigravity-cli/settings.json` (with automatic idle `agy acp` reload on removal).
-- `/agy-login` / `/agy-logout` → sign in via official ACP `authenticate` (`oauth-personal`, `gemini-api-key`, `agent-platform`) or sign out via official ACP `logout` with confirmation.
-- `/artifact [name|list|builtin|full|close]` *(alias `/agy-artifact`)* → browse and read Markdown plans, walkthroughs, images, PDFs, and other artifacts saved for the active `agy` conversation (`~/.gemini/antigravity-cli/brain/<cascadeId>/`). Automatically opens artifacts in **[opencode-file-viewer](https://github.com/eddy-lau/opencode-file-viewer)** (`fileviewer.view`) when installed (zero hard dependency; unlocks native OpenTUI Markdown + Tree-sitter + inline PNG/PDF/Office rendering), with seamless fallback to the built-in `ArtifactPane` (`ctrl+a` / `/artifact builtin` / `v` handoff, `j`/`k` scroll, `n`/`p` next/prev, `w` md/raw toggle, `y` copy content, `c` copy path, `r` reload, `f` fullscreen, `Esc` close).
-- `/agy-traffic [all|session|acp|aisdk|noise|full|clear|close]` → open the native side-pane raw ACP + AI SDK traffic inspector.
-- `/agy:plan`, `/agy:boost`, `/agy:btw`, `/agy:goal`, `/agy:grill-me`, `/agy:compact`, `/agy:schedule`, `/agy:browser`, `/agy:teamwork`, `/agy:learn`, `/agy:usage`, `/agy:proceed`, plus all live ACP `availableCommands` and installed skills (reloaded automatically on first session open) → explicitly forward `agy` slash commands from native OpenCode sessions.
-- Native `/compact` → read-only sync of `agy`'s live `contextMeter` token display (compaction itself is managed natively by `agy` or explicitly via `/agy:compact`).
-
-## Optional Plugin Configuration (`opencode.json`)
-
-All options default conservatively for strict compliance and minimal overhead:
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `agyBin` | `string` | auto-detected | Explicit path to the `agy` binary. |
-| `sandbox` | `boolean` | `false` | Pass `--sandbox` to `agy acp`. |
-| `dangerouslySkipPermissions` | `boolean` | `false` | Opt-in `--dangerously-skip-permissions` at startup. |
-| `addDirs` | `string[]` | `[]` | Extra workspace directories passed via `--add-dir` and ACP `additionalDirectories`. |
-| `agent` | `string` | unset | Pass `--agent <name>` to `agy acp`. |
-| `logFile` | `string` | unset | Pass `--log-file <path>` to `agy acp`. |
-| `disableTelemetry` | `boolean` | `false` | Pass `--disable-telemetry` to `agy acp`. |
-| `forwardMcpServers` | `boolean` | `false` | Strictly opt-in: forward enabled OpenCode local (`stdio`) & remote (`http`) MCP servers to `agy acp` via official ACP `mcpServers`. |
-| `processPerSession` | `boolean` | `false` | Spawn a dedicated `agy acp` subprocess per session instead of sharing one per workspace. |
-
-## Runtime State
-
-- Durable OpenCode `ses_... <-> sessionId` bindings live outside the repo at `~/.config/opencode-agy-plugin/sessions.json`.
-- Antigravity CLI conversations remain in `~/.gemini/antigravity-cli/`.
-
-## Development & Tests
-
-Rebuild `tui.js` after editing `src/tui.tsx` or `src/ui/*`:
+<details>
+<summary><b>Or install from a local clone (for development)</b></summary>
 
 ```bash
-bun test              # run all unit tests (ACP client, provider, server, traffic, permissions, mouse, usage)
-bun run typecheck     # TypeScript strict check
-bun run tui           # Solid-compiled tui.js build
+git clone https://github.com/eddy-lau/opencode-agy-plugin.git
+cd opencode-agy-plugin
+bun install
+mkdir -p ~/.config/opencode/plugins
+ln -sfn "$PWD" ~/.config/opencode/plugins/opencode-agy-plugin
 ```
+
+*(Do not also list the plugin in `opencode.json` while symlinked locally. Restart with `opencode service restart` or `/reload`.)*
+
+</details>
+
+### Basic Usage
+
+| Action | How |
+|---|---|
+| **Start an Antigravity session** | Run `/models` → pick `agy/default` (or any `agy/<model>`), or run `/agy new` |
+| **Resume / fork / manage `agy` sessions** | Run `/agy` (`ctrl+f` Fork · `ctrl+y` Copy `agy --resume` · `ctrl+d` Delete) |
+| **Switch official ACP modes & effort** | `Shift+Tab` (`Build` ↔ `Plan`) · `Ctrl+T` (`default` → `accept-edits` → `auto`) · `/agy-effort` |
+| **Review plans & walkthroughs** | Run `/artifact` (or click `/artifact` in the sidebar) |
+| **Check quota, rules & wire frames** | Click `Usage ↻` in the sidebar · `/agy-permissions` · `/agy-traffic` |
+
+---
+
+## Documentation
+
+All detailed references live in the **[Documentation Hub](docs/README.md)**:
+
+| Guide | Topics Covered |
+|---|---|
+| **[Getting Started](docs/getting-started.md)** | Prerequisites, Git vs local install, pairing `opencode-file-viewer`, first session walkthrough, updating |
+| **[Commands, Shortcuts & UI](docs/commands-and-shortcuts.md)** | Every slash command, keyboard shortcut, 1-to-1 mode matrix, `/artifact` & `ArtifactPane` keys, sidebar & footer anatomy |
+| **[Configuration & Permissions](docs/configuration.md)** | All `opencode.json` options (`sandbox`, `addDirs`, `forwardMcpServers`, etc.), interactive approvals, `/agy-permissions`, opt-in `--dangerously-skip-permissions`, runtime state |
+| **[Architecture & Troubleshooting](docs/architecture.md)** | Architecture diagram, strict UI-only compliance boundary, multimodal & history import mechanics, standalone `src/acp/` API, FAQ |
+| **[Ecosystem, Compliance & Herdr](docs/ecosystem-and-compliance.md)** | Google Antigravity ToS analysis, plugin comparison matrix, Dec 2026 AI Ultra pilot comparison, Herdr compatibility deep dive |
+
+---
+
+## Standalone `agy acp` Client (`opencode-agy-plugin/acp`)
+
+The `./acp` export (`src/acp/index.js`) is a **pure-ESM, zero-dependency** official `agy acp` stdio JSON-RPC 2.0 client loadable directly in **Node 20+** and **Bun**:
+
+```js
+import { createAcpClient } from "opencode-agy-plugin/acp"
+
+const client = createAcpClient({ workspaceDir: process.cwd() })
+const models = await client.listModels()
+await client.close()
+```
+
+---
+
+## Contributing & License
+
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for local dev setup, test/typecheck/build commands, and architectural compliance guardrails.
+- **Security:** See [SECURITY.md](SECURITY.md) for security posture and private vulnerability reporting.
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md) for release history.
+- **License:** [MIT](LICENSE) © 2026 Eddy Lau.

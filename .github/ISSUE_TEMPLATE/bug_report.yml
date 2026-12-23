@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in opencode-agy-plugin
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please avoid pasting credentials, tokens, or private repository paths.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open OpenCode in a project with `agy/default`
+        2. Run `/agy ...`
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: opencode_version
+    attributes:
+      label: OpenCode version
+      placeholder: "e.g. opencode v2.6.7"
+    validations:
+      required: true
+  - type: input
+    id: agy_version
+    attributes:
+      label: Antigravity CLI (`agy`) version
+      placeholder: "e.g. 1.6.3 (run `agy --version`)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Terminal / Multiplexer
+      placeholder: "e.g. macOS 15.x / Herdr 0.9.5 / Ghostty"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted `/agy-traffic` frames or error output
+      description: Optional. `/agy-traffic` redacts base64 payloads and MCP secrets automatically, but please double-check before pasting.
+      render: text

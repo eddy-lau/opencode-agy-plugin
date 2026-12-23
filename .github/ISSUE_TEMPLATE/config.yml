@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/eddy-lau/opencode-agy-plugin/blob/main/docs/README.md
+    about: Read the guides for installation, commands, configuration, architecture, and troubleshooting.
+  - name: Security Vulnerability Report
+    url: https://github.com/eddy-lau/opencode-agy-plugin/security/advisories/new
+    about: Privately report security vulnerabilities via GitHub Security Advisories.

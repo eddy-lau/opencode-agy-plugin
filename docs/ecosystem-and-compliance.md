@@ -1,3 +1,5 @@
+[← Back to Documentation](README.md) · [README](../README.md)
+
 # Ecosystem Landscape & Compliance Analysis
 
 > Last updated: 2026-12-23
@@ -125,7 +127,7 @@ How the plugin enforces this:
 - `herdr integration status`: `opencode` current (v13), `antigravity-cli` current (v4).
 - Live OpenCode panes running this plugin's `agy/*` sessions report `agent: "opencode"`, `source: "herdr:opencode"`, the matching `ses_...` ID, and `screen_detection_skipped: true`; after approval resolution, panes unblock cleanly to `working`/`idle` and `herdr agent read` succeeds.
 - Live `agy acp` child processes inherit no `HERDR_*` environment variables.
-- Automated & live checks (2026-12-23): `bun test` **93 pass / 0 fail** (including `sanitizeAcpChildEnv`, `spawnFn`, and default `execFileFn` Herdr-env tests); `bun run typecheck` clean; `tui.js` rebuilt with zero `jsxDEV`, `jsx-runtime`, or runtime `src/acp/` imports; live `agy acp` v1.6.2 and live Herdr OpenCode TUI E2E passes.
+- Automated & live checks (2026-12-23): `bun test` **98 pass / 0 fail** (including `sanitizeAcpChildEnv`, `spawnFn`, and default `execFileFn` Herdr-env tests); `bun run typecheck` clean; `tui.js` rebuilt with zero `jsxDEV`, `jsx-runtime`, or runtime `src/acp/` imports; live `agy acp` v1.6.2 and live Herdr OpenCode TUI E2E passes.
 
 ### Known Upstream Herdr Caveat
 
