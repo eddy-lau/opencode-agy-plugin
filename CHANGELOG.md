@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Artifact viewer (`/artifact`, alias `/agy-artifact`)** with read-only brain artifact browsing (`~/.gemini/antigravity-cli/brain/<cascadeId>/`), native `ArtifactPane` (styled/raw Markdown toggle, `n`/`p` switching, copy content/path, fullscreen), clickable `/agy-traffic · /artifact` sidebar row, and zero-dependency auto-integration with [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) (`fileviewer.view`) when installed.
+- **One-line `curl` installer (`install.sh`)** supporting `opencode plugin add` (with automatic directory-checkout fallback), `--with-file-viewer`, `--method <auto|opencode|dir>`, `--ref`, `--no-restart`, and `--uninstall`.
 - **Public open-source launch & documentation hub**: revamped marketing `README.md` with live animated GIF demos (OpenCode TUI + Herdr lifecycle compatibility), dedicated documentation guides under `docs/`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub Issue/PR templates, and GitHub Actions CI.
 
 ### Fixed

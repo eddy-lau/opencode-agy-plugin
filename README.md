@@ -80,24 +80,48 @@ Pair `opencode-agy-plugin` with **[`opencode-file-viewer`](https://github.com/ed
 - **Antigravity CLI (`agy`)** installed and signed in (`agy --version`; sign in via `agy`, `agy acp --login`, or `/agy-login`).
 - **OpenCode V2** and **Bun**.
 
-### Install via `opencode.json` (Recommended)
+### One-Line Install (Recommended)
 
-Add `opencode-agy-plugin` — and optionally [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) for rich `/artifact` rendering — to `~/.config/opencode/opencode.json`:
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash
+```
 
+Want rich native Markdown, Tree-sitter, PNG, PDF, and Office rendering for `/artifact`? Include the companion [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) plugin in the same one-liner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+```
+
+### Or Ask Your AI Agent to Install It
+
+Paste this into OpenCode, Antigravity (`agy`), Claude Code, or any coding agent:
+
+```text
+Install opencode-agy-plugin for OpenCode using:
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+Then verify `agy --version`, check that there are no duplicate plugin entries between ~/.config/opencode/plugins/ and ~/.config/opencode/opencode.json, and restart OpenCode (`opencode service restart`).
+```
+
+<details>
+<summary><b>Alternative install methods (OpenCode CLI, <code>opencode.json</code>, local dev, uninstall)</b></summary>
+
+**Via OpenCode CLI:**
+```bash
+opencode plugin add github:eddy-lau/opencode-agy-plugin
+opencode plugin add github:eddy-lau/opencode-file-viewer   # optional companion
+```
+
+**Via `~/.config/opencode/opencode.json`:**
 ```json
 {
-  "plugin": [
+  "plugins": [
     "github:eddy-lau/opencode-agy-plugin",
     "github:eddy-lau/opencode-file-viewer"
   ]
 }
 ```
 
-Then restart OpenCode (`opencode service restart`) or run `/reload`.
-
-<details>
-<summary><b>Or install from a local clone (for development)</b></summary>
-
+**Local clone & symlink (for development):**
 ```bash
 git clone https://github.com/eddy-lau/opencode-agy-plugin.git
 cd opencode-agy-plugin
@@ -105,8 +129,12 @@ bun install
 mkdir -p ~/.config/opencode/plugins
 ln -sfn "$PWD" ~/.config/opencode/plugins/opencode-agy-plugin
 ```
-
 *(Do not also list the plugin in `opencode.json` while symlinked locally. Restart with `opencode service restart` or `/reload`.)*
+
+**Uninstall:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --uninstall
+```
 
 </details>
 

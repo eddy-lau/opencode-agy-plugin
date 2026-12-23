@@ -8,14 +8,14 @@ All plugin options default conservatively for strict compliance, interactive app
 
 ## Plugin Options (`opencode.json`)
 
-Configure options by passing a `[pluginSpec, options]` tuple in `opencode.json`:
+Configure options using OpenCode V2's `{ "package", "options" }` entry in `opencode.json`:
 
 ```json
 {
-  "plugin": [
-    [
-      "github:eddy-lau/opencode-agy-plugin",
-      {
+  "plugins": [
+    {
+      "package": "github:eddy-lau/opencode-agy-plugin",
+      "options": {
         "agyBin": "/usr/local/bin/agy",
         "sandbox": false,
         "dangerouslySkipPermissions": false,
@@ -26,7 +26,7 @@ Configure options by passing a `[pluginSpec, options]` tuple in `opencode.json`:
         "forwardMcpServers": false,
         "processPerSession": false
       }
-    ]
+    }
   ]
 }
 ```

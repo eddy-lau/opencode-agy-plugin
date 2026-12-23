@@ -16,40 +16,82 @@ This guide walks through prerequisites, installing `opencode-agy-plugin`, option
 
 ## Installation
 
-Choose **one** of the two installation methods below.
+Choose **one** of the installation methods below.
 
-### Option A: Git Plugin in `opencode.json` (Recommended)
+### Option A: One-Line `curl` Installer (Recommended)
 
-Because the repository exports `.`, `./tui`, `./rpc`, and `./acp` with a precompiled `tui.js`, OpenCode can load it directly from GitHub.
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash
+```
 
-Add the plugin to your OpenCode config (`~/.config/opencode/opencode.json` or project-level `opencode.json`):
+To also install the companion [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) plugin for rich `/artifact` viewing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+```
+
+The installer automatically uses `opencode plugin add` when OpenCode is available (falling back cleanly to `~/.config/opencode/plugins/opencode-agy-plugin`), checks for `agy`, and restarts the OpenCode background service. Useful flags:
+- `--method <auto|opencode|dir>` — force OpenCode's native plugin manager or a direct checkout under `~/.config/opencode/plugins/`
+- `--ref <branch|tag>` — pin a specific branch or tag
+- `--no-restart` — skip `opencode service restart`
+- `--uninstall` — cleanly remove the plugin
+
+### Option B: Let Your AI Agent Install It
+
+If you are already inside OpenCode, Antigravity (`agy`), Claude Code, or another terminal coding agent, paste one of the prompts below.
+
+**Standard install (with companion `opencode-file-viewer`):**
+
+```text
+Install opencode-agy-plugin for OpenCode by running:
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+After running the installer, verify `agy --version` is available, check for any duplicate entries between ~/.config/opencode/plugins/ and ~/.config/opencode/opencode.json, and confirm OpenCode restarted cleanly.
+```
+
+*(Omit `--with-file-viewer` if you only want `opencode-agy-plugin` with the built-in `ArtifactPane`.)*
+
+**Install with custom plugin options (e.g. `addDirs`, `sandbox`, `forwardMcpServers`):**
+
+```text
+Read https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/docs/configuration.md and install github:eddy-lau/opencode-agy-plugin (plus github:eddy-lau/opencode-file-viewer) into ~/.config/opencode/opencode.json using OpenCode V2's `"plugins"` array with `{ "package", "options" }`. Ensure there is no conflicting directory or symlink in ~/.config/opencode/plugins/opencode-agy-plugin, verify `agy --version`, and run `opencode service restart`.
+```
+
+### Option C: OpenCode CLI or `opencode.json`
+
+Using the OpenCode CLI directly:
+
+```bash
+opencode plugin add github:eddy-lau/opencode-agy-plugin
+```
+
+Or add the plugin manually to `~/.config/opencode/opencode.json` (or project-level `opencode.json`):
 
 ```json
 {
-  "plugin": [
+  "plugins": [
     "github:eddy-lau/opencode-agy-plugin"
   ]
 }
 ```
 
-To pass [optional plugin settings](configuration.md#plugin-options-opencodejson), use OpenCode's `[spec, options]` tuple form:
+To pass [optional plugin settings](configuration.md#plugin-options-opencodejson), use OpenCode V2's `{ "package", "options" }` object form:
 
 ```json
 {
-  "plugin": [
-    [
-      "github:eddy-lau/opencode-agy-plugin",
-      {
+  "plugins": [
+    {
+      "package": "github:eddy-lau/opencode-agy-plugin",
+      "options": {
         "sandbox": false,
         "addDirs": ["/path/to/shared-lib"],
         "forwardMcpServers": false
       }
-    ]
+    }
   ]
 }
 ```
 
-### Option B: Local Clone & Symlink (Development / Local Checkout)
+### Option D: Local Clone & Symlink (Development / Local Checkout)
 
 ```bash
 git clone https://github.com/eddy-lau/opencode-agy-plugin.git
@@ -78,9 +120,15 @@ Or run `/reload` inside an active OpenCode session.
 
 Installing **[`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer)** alongside `opencode-agy-plugin` upgrades `/artifact` automatically with **zero configuration and zero hard dependency**:
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+```
+
+Or in `opencode.json`:
+
 ```json
 {
-  "plugin": [
+  "plugins": [
     "github:eddy-lau/opencode-agy-plugin",
     "github:eddy-lau/opencode-file-viewer"
   ]
