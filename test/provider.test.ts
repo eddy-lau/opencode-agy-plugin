@@ -14,6 +14,7 @@ import {
 import {
   PROCEED_PLAN_LABEL,
   WAIT_FEEDBACK_LABEL,
+  buildPermissionQuestionBody,
   extractQuestionAnswers,
   handleAgyInteraction,
   handleAgyProceed,
@@ -144,6 +145,64 @@ describe("SessionMap", () => {
 })
 
 describe("interactions", () => {
+  test("buildPermissionQuestionBody bounds long multi-line and single-line commands so options stay visible", () => {
+    const scriptLines = Array.from({ length: 60 }, (_, i) => `echo "line_${i + 1}"`)
+    const bigScript = scriptLines.join("\n")
+    const pi = normalizePendingInteraction({
+      type: "run_command",
+      stepIndex: 1,
+      trajectoryId: "traj-big",
+      title: "Allow running command?",
+      target: bigScript,
+      description: `echo "line_1" echo "line_2"`,
+      options: [
+        { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+        { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+      ],
+    })!
+
+    const body = buildPermissionQuestionBody(pi)
+    const bodyLines = body.split("\n")
+    expect(bodyLines[0]).toBe("Run this command?")
+    expect(bodyLines.length).toBeLessThanOrEqual(11)
+    expect(body).toContain('echo "line_1"')
+    expect(body).toContain('echo "line_6"')
+    expect(body).toContain("52 lines omitted — see /agy-traffic for full command")
+    expect(body).toContain('echo "line_59"')
+    expect(body).toContain('echo "line_60"')
+
+    // Giant single-line command is also capped cleanly
+    const hugeOneLiner = `bash -c '${"x".repeat(2000)}'`
+    const piOne = normalizePendingInteraction({
+      type: "run_command",
+      stepIndex: 2,
+      trajectoryId: "traj-one",
+      title: "Allow running command?",
+      target: hugeOneLiner,
+      options: [
+        { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+        { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+      ],
+    })!
+    const oneBody = buildPermissionQuestionBody(piOne)
+    expect(oneBody.length).toBeLessThan(300)
+    expect(oneBody).toContain("…")
+
+    // Short normal command stays verbatim
+    const shortPi = normalizePendingInteraction({
+      type: "run_command",
+      stepIndex: 3,
+      trajectoryId: "traj-short",
+      title: "Allow running command?",
+      target: "git status -sb",
+      options: [
+        { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+        { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+      ],
+    })!
+    expect(buildPermissionQuestionBody(shortPi)).toBe("Run this command?\ngit status -sb")
+  })
+
   test("extractQuestionAnswers handles multiple OpenCode tool result formats", () => {
     expect(extractQuestionAnswers({ answers: [["Allow"]] }, 1)).toEqual([["Allow"]])
     expect(extractQuestionAnswers({ metadata: { answers: [["A", "B"], ["C"]] } }, 2)).toEqual([

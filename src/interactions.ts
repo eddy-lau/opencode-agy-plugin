@@ -286,32 +286,137 @@ function permissionChoiceCopy(type: string): {
   }
 }
 
-function buildPermissionQuestionBody(pi: PendingInteraction): string {
+const MAX_PERMISSION_TARGET_LINES = 8
+const MAX_PERMISSION_TARGET_HEAD_LINES = 6
+const MAX_PERMISSION_TARGET_TAIL_LINES = 2
+const MAX_PERMISSION_TARGET_CHARS = 650
+const MAX_PERMISSION_LINE_CHARS = 140
+const MAX_PERMISSION_DESC_LINES = 3
+const MAX_PERMISSION_DESC_CHARS = 240
+const MAX_PERMISSION_ARGS_CHARS = 260
+const MAX_QUESTION_BODY_LINES = 14
+const MAX_QUESTION_BODY_CHARS = 1000
+
+function normalizeSingleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim()
+}
+
+function clampSingleLine(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line
+  return `${line.slice(0, Math.max(1, maxChars - 1))}…`
+}
+
+/**
+ * Bounds multi-line and long single-line permission/question text so OpenCode's
+ * native `Questions` dock always has vertical room to render the action choices.
+ */
+export function formatBoundedQuestionBlock(
+  raw: string,
+  opts: {
+    maxLines?: number
+    headLines?: number
+    tailLines?: number
+    maxChars?: number
+    maxLineChars?: number
+    omissionHint?: string
+  } = {},
+): string {
+  const cleaned = raw.replace(/\r\n/g, "\n").trim()
+  if (!cleaned) return ""
+
+  const maxLines = Math.max(2, opts.maxLines ?? MAX_PERMISSION_TARGET_LINES)
+  const headLines = Math.max(1, Math.min(maxLines - 1, opts.headLines ?? MAX_PERMISSION_TARGET_HEAD_LINES))
+  const tailLines = Math.max(0, Math.min(maxLines - headLines, opts.tailLines ?? MAX_PERMISSION_TARGET_TAIL_LINES))
+  const maxChars = Math.max(80, opts.maxChars ?? MAX_PERMISSION_TARGET_CHARS)
+  const maxLineChars = Math.max(40, opts.maxLineChars ?? MAX_PERMISSION_LINE_CHARS)
+  const hint = opts.omissionHint ? ` — ${opts.omissionHint}` : ""
+
+  const allLines = cleaned.split("\n")
+  let lines: string[]
+  if (allLines.length > maxLines) {
+    const omitted = allLines.length - headLines - tailLines
+    const head = allLines.slice(0, headLines).map((l) => clampSingleLine(l, maxLineChars))
+    const tail = tailLines > 0 ? allLines.slice(allLines.length - tailLines).map((l) => clampSingleLine(l, maxLineChars)) : []
+    lines = [...head, `… (${omitted} line${omitted === 1 ? "" : "s"} omitted${hint})`, ...tail]
+  } else {
+    lines = allLines.map((l) => clampSingleLine(l, maxLineChars))
+  }
+
+  let joined = lines.join("\n")
+  if (joined.length > maxChars) {
+    const suffix = `\n… (truncated${hint})`
+    const budget = Math.max(40, maxChars - suffix.length)
+    joined = `${joined.slice(0, budget).trimEnd()}${suffix}`
+  }
+  return joined
+}
+
+export function buildPermissionQuestionBody(pi: PendingInteraction): string {
   const lines: string[] = []
+  const targetRaw = pi.target?.trim() || ""
+  const descRaw = pi.description?.trim() || ""
+  const normTarget = normalizeSingleLine(targetRaw)
+  const normDesc = normalizeSingleLine(descRaw)
+  const descDuplicatesTarget =
+    Boolean(normDesc && normTarget) &&
+    (normDesc === normTarget ||
+      normTarget.startsWith(normDesc.replace(/…$/, "").trim()) ||
+      normDesc.startsWith(normTarget.replace(/…$/, "").trim()))
+
   if (pi.type === "run_command") {
     lines.push("Run this command?")
-    if (pi.target?.trim()) {
-      lines.push(pi.target.trim())
+    if (targetRaw) {
+      lines.push(
+        formatBoundedQuestionBlock(targetRaw, {
+          maxLines: MAX_PERMISSION_TARGET_LINES,
+          headLines: MAX_PERMISSION_TARGET_HEAD_LINES,
+          tailLines: MAX_PERMISSION_TARGET_TAIL_LINES,
+          maxChars: MAX_PERMISSION_TARGET_CHARS,
+          omissionHint: "see /agy-traffic for full command",
+        }),
+      )
     }
-    if (pi.description?.trim() && pi.description.trim() !== pi.target?.trim()) {
-      lines.push(pi.description.trim())
+    if (descRaw && !descDuplicatesTarget) {
+      lines.push(
+        formatBoundedQuestionBlock(descRaw, {
+          maxLines: MAX_PERMISSION_DESC_LINES,
+          headLines: 2,
+          tailLines: 1,
+          maxChars: MAX_PERMISSION_DESC_CHARS,
+        }),
+      )
     }
   } else {
     const heading = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`
     lines.push(heading)
-    if (pi.description?.trim() && pi.description.trim() !== heading) {
-      lines.push(pi.description.trim())
+    if (descRaw && descRaw !== heading && !descDuplicatesTarget) {
+      lines.push(
+        formatBoundedQuestionBlock(descRaw, {
+          maxLines: MAX_PERMISSION_DESC_LINES,
+          headLines: 2,
+          tailLines: 1,
+          maxChars: MAX_PERMISSION_DESC_CHARS,
+        }),
+      )
     }
-    if (pi.target?.trim()) {
-      lines.push(`Target: ${pi.target.trim()}`)
+    if (targetRaw) {
+      lines.push(
+        `Target: ${formatBoundedQuestionBlock(targetRaw, {
+          maxLines: 4,
+          headLines: 3,
+          tailLines: 1,
+          maxChars: 360,
+          omissionHint: "see /agy-traffic for full details",
+        })}`,
+      )
     }
     if (pi.toolArguments?.trim()) {
-      lines.push(`Arguments: ${truncateText(pi.toolArguments.trim(), 400)}`)
+      lines.push(`Arguments: ${truncateText(normalizeSingleLine(pi.toolArguments), MAX_PERMISSION_ARGS_CHARS)}`)
     }
   }
   if (pi.riskLevel?.trim() || pi.riskReason?.trim()) {
     const risk = [pi.riskLevel?.trim(), pi.riskReason?.trim()].filter(Boolean).join(" — ")
-    lines.push(`Risk: ${risk}`)
+    lines.push(`Risk: ${truncateText(normalizeSingleLine(risk), 200)}`)
   }
   return lines.join("\n")
 }
@@ -365,10 +470,16 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       const baseText = q.question?.trim() || pi.title?.trim() || pi.description?.trim() || "Choose an option"
       const desc = pi.description?.trim() || ""
       const isGenericCountBanner = /^the agent has \d+ questions?\.?$/i.test(desc)
-      const questionText =
+      const rawQuestionText =
         i === 0 && desc && !isGenericCountBanner && !baseText.includes(desc)
           ? `${baseText}\n${desc}`
           : baseText
+      const questionText = formatBoundedQuestionBlock(rawQuestionText, {
+        maxLines: MAX_QUESTION_BODY_LINES,
+        headLines: 10,
+        tailLines: 3,
+        maxChars: MAX_QUESTION_BODY_CHARS,
+      })
 
       prompts.push({
         header,
