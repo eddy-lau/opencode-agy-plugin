@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { Show, createEffect, createSignal } from "solid-js"
+import { Show, Switch, Match, createEffect, createSignal } from "solid-js"
 import { formatRpcError, type RpcPendingInteraction, type RpcSessionSummary } from "./rpc.ts"
+import { ArtifactPane, type ArtifactPanePreset } from "./ui/ArtifactPane.tsx"
 import { copyToClipboard } from "./ui/clipboard.ts"
 import { buildOpenCodeImportPayload } from "./ui/history-import.ts"
 import { AgyPendingActionSlot } from "./ui/PendingActionSlot.tsx"
@@ -20,6 +21,7 @@ import {
 
 const PICKER_NEW_VALUE = "__agy_new__"
 const TRAFFIC_PANEL_NAME = "agy.traffic"
+const ARTIFACT_PANEL_NAME = "agy.artifact"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
 const APPROVAL_PERSIST_VALUE = "__agy_persist__"
 const SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"])
@@ -879,6 +881,7 @@ export default Plugin.define({
     }
 
     const [trafficPreset, setTrafficPreset] = createSignal<TrafficPanePreset>({ version: 0 })
+    const [artifactPreset, setArtifactPreset] = createSignal<ArtifactPanePreset>({ version: 0 })
 
     const handleTrafficCommand = async (rawArg?: string) => {
       const tokens = (rawArg ?? "")
@@ -946,6 +949,171 @@ export default Plugin.define({
           duration: 3000,
         })
       }
+    }
+
+    const handleArtifactCommand = async (rawArg?: string) => {
+      const tokens = (rawArg ?? "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+      const lowerTokens = tokens.map((t) => t.toLowerCase())
+
+      if (lowerTokens.includes("close") || lowerTokens.includes("off")) {
+        context.ui.panel.close()
+        return
+      }
+
+      const sid = currentSessionID()
+      if (!sid) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "Open an agy session first (use /agy)",
+          variant: "warning",
+          duration: 2800,
+        })
+        return
+      }
+
+      let presentation: "panel" | "fullscreen" | undefined
+      let forceList = false
+      const queryParts: string[] = []
+      for (const tok of tokens) {
+        const lower = tok.toLowerCase()
+        if (lower === "full" || lower === "fullscreen") presentation = "fullscreen"
+        else if (lower === "pane" || lower === "panel") presentation = "panel"
+        else if (lower === "list" || lower === "pick") forceList = true
+        else queryParts.push(tok)
+      }
+      const query = queryParts.join(" ").trim()
+
+      let listRes: Awaited<ReturnType<typeof rpc.artifactsList>>
+      try {
+        listRes = await rpc.artifactsList({ sessionID: sid })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return
+      }
+
+      if (!listRes.cascadeId) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "No active agy conversation in this session yet. Send a prompt or attach one via /agy.",
+          variant: "info",
+          duration: 3000,
+        })
+        return
+      }
+
+      const items = listRes.artifacts
+      if (items.length === 0) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "No artifacts created yet in this agy conversation.",
+          variant: "info",
+          duration: 2600,
+        })
+        return
+      }
+
+      const openArtifactInPanel = (name: string, pres?: "panel" | "fullscreen") => {
+        setArtifactPreset((prev) => ({ name, version: prev.version + 1 }))
+        const opened = context.ui.panel.open(
+          ARTIFACT_PANEL_NAME,
+          pres ? { presentation: pres } : undefined,
+        )
+        if (!opened) {
+          context.ui.toast.show({
+            title: "Antigravity artifact",
+            message: "Unable to open artifact panel in this view.",
+            variant: "warning",
+            duration: 2600,
+          })
+        }
+      }
+
+      // Direct match when user passed `/artifact <name-or-prefix>`
+      if (query) {
+        const qLower = query.toLowerCase()
+        const stripMd = (s: string) => s.toLowerCase().replace(/\.md$/i, "")
+        const match =
+          items.find((a) => a.name.toLowerCase() === qLower) ||
+          items.find((a) => stripMd(a.name) === stripMd(qLower)) ||
+          items.find((a) => a.name.toLowerCase().startsWith(qLower)) ||
+          items.find((a) => a.name.toLowerCase().includes(qLower))
+        if (match) {
+          openArtifactInPanel(match.name, presentation)
+          return
+        }
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: `No artifact matching "${query}". Showing all artifacts…`,
+          variant: "warning",
+          duration: 2400,
+        })
+      }
+
+      // Single artifact opens immediately unless `/artifact list` was requested
+      if (!forceList && items.length === 1) {
+        openArtifactInPanel(items[0]!.name, presentation)
+        return
+      }
+
+      const byName = new Map(items.map((a) => [a.name, a]))
+      let openFullscreenName: string | null = null
+      const picked = await context.ui.dialog.select<string>({
+        title: `Antigravity Artifacts (${listRes.cascadeId.slice(0, 8)})`,
+        placeholder: "Filter artifacts by name or summary…",
+        options: items.map((a) => ({
+          title: a.requestFeedback ? `${a.name} [review]` : a.name,
+          value: a.name,
+          category: a.requestFeedback ? "Plans & Review" : a.kind === "binary" ? "Media & Files" : "Artifacts",
+          description: a.summary
+            ? truncate(a.summary, 88)
+            : `${a.kind} · ${a.sizeBytes >= 1024 ? `${(a.sizeBytes / 1024).toFixed(1)}KB` : `${a.sizeBytes}B`}`,
+          footer: formatShortAge(a.updatedAt),
+        })),
+        actions: [
+          {
+            bind: "ctrl+f",
+            title: "Fullscreen",
+            side: "left",
+            selection: "required",
+            onTrigger: (val) => {
+              if (!val) return
+              openFullscreenName = val
+              context.ui.dialog.clear()
+            },
+          },
+          {
+            bind: "ctrl+y",
+            title: "Copy path",
+            side: "left",
+            selection: "required",
+            onTrigger: (val) => {
+              const target = val ? byName.get(val) : undefined
+              if (!target) return
+              const ok = copyToClipboard(target.path)
+              context.ui.toast.show({
+                title: "Antigravity artifact",
+                message: ok ? `Copied: ${target.path}` : target.path,
+                variant: ok ? "success" : "info",
+                duration: 2400,
+              })
+            },
+          },
+        ],
+      })
+
+      if (openFullscreenName) {
+        openArtifactInPanel(openFullscreenName, "fullscreen")
+        return
+      }
+      if (!picked) return
+      openArtifactInPanel(picked, presentation)
     }
 
     // Track pending hydration timers so they clean up cleanly on plugin unload.
@@ -1441,12 +1609,21 @@ export default Plugin.define({
       syncFormCleared(sid)
     })
 
-    const unregisterTrafficPanel = context.ui.slot({
+    const unregisterSessionPanel = context.ui.slot({
       append: "session.panel",
       render: (panel) => (
-        <Show when={panel.name === TRAFFIC_PANEL_NAME}>
-          <TrafficPane panel={panel} preset={trafficPreset} />
-        </Show>
+        <Switch>
+          <Match when={panel.name === TRAFFIC_PANEL_NAME}>
+            <TrafficPane panel={panel} preset={trafficPreset} />
+          </Match>
+          <Match when={panel.name === ARTIFACT_PANEL_NAME}>
+            <ArtifactPane
+              panel={panel}
+              preset={artifactPreset}
+              onPickArtifact={() => void handleArtifactCommand("list")}
+            />
+          </Match>
+        </Switch>
       ),
     })
 
@@ -1567,6 +1744,17 @@ export default Plugin.define({
           run: () => void openApprovalDialog(),
         },
         {
+          id: "agy.artifact",
+          title: "Antigravity: view session artifacts (/artifact)",
+          group: "Antigravity",
+          description:
+            "Browse and read Markdown plans, walkthroughs, and other artifacts for the current agy conversation",
+          palette: true,
+          suggested: true,
+          slash: { name: "artifact", aliases: ["agy-artifact"], arguments: true },
+          run: (input) => void handleArtifactCommand(input),
+        },
+        {
           id: "agy.traffic",
           title: "Antigravity: open raw ACP traffic pane",
           group: "Antigravity",
@@ -1621,7 +1809,7 @@ export default Plugin.define({
       unsubFormHydration()
       unsubApprovalPending()
       unsubApprovalCleared()
-      unregisterTrafficPanel()
+      unregisterSessionPanel()
       unregisterComposerTop()
       unregisterPromptFooter()
       unregisterSidebar()

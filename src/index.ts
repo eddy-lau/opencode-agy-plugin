@@ -1,6 +1,7 @@
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { Model, Plugin, Provider, type Plugin as PluginAPI } from "@opencode/plugin"
 import { GatewayError, canonicalizePath, type AcpMcpServer, type ModelRecord, type SlashCommand } from "./acp/index.js"
+import { listSessionArtifacts, readSessionArtifact } from "./artifacts.ts"
 import {
   createAgyServerClient,
   filterAndSortSessions,
@@ -1967,6 +1968,46 @@ export default Plugin.define({
           } catch (err) {
             const mapped = mapGatewayError(err)
             return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async artifactsList(input, rpcCtx) {
+          const req = (input || {}) as { sessionID?: string; cascadeId?: string }
+          try {
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+            if (!targetCascadeId) {
+              return { artifacts: [] }
+            }
+            return listSessionArtifacts(targetCascadeId)
+          } catch (err) {
+            return rpcCtx.error(
+              "invalid_input",
+              err instanceof Error ? err.message : String(err),
+              { code: "invalid_input" },
+            )
+          }
+        },
+
+        async artifactRead(input, rpcCtx) {
+          const req = input as { sessionID?: string; cascadeId?: string; name: string }
+          try {
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+            if (!targetCascadeId) {
+              return rpcCtx.error("not_found", "No Antigravity conversation is bound to this session", {
+                code: "not_found",
+              })
+            }
+            return readSessionArtifact(targetCascadeId, req.name)
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            const isNotFound = /not found/i.test(msg)
+            return rpcCtx.error(isNotFound ? "not_found" : "invalid_input", msg, {
+              code: isNotFound ? "not_found" : "invalid_input",
+            })
           }
         },
 

@@ -257,6 +257,34 @@ export interface RpcForkCascadeResponse {
   mode: string
 }
 
+export type RpcArtifactKind = "markdown" | "text" | "binary"
+
+export interface RpcArtifactSummary {
+  name: string
+  path: string
+  kind: RpcArtifactKind
+  sizeBytes: number
+  updatedAt: string
+  summary?: string
+  userFacing?: boolean
+  requestFeedback?: boolean
+}
+
+export interface RpcArtifactsListResponse {
+  cascadeId?: string
+  brainDir?: string
+  artifacts: RpcArtifactSummary[]
+}
+
+export interface RpcArtifactReadResponse {
+  cascadeId: string
+  artifact: RpcArtifactSummary
+  content: string
+  isBinary: boolean
+  truncated: boolean
+  lineCount: number
+}
+
 export interface RpcQuestionResponseInput {
   selectedOptionIds: string[]
   writeInResponse: string
@@ -1305,6 +1333,84 @@ export const AgyRpc = {
           ok: { type: "boolean" },
         },
         required: ["ok"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    artifactsList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          brainDir: { type: "string" },
+          artifacts: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                path: { type: "string" },
+                kind: { type: "string", enum: ["markdown", "text", "binary"] },
+                sizeBytes: { type: "number" },
+                updatedAt: { type: "string" },
+                summary: { type: "string" },
+                userFacing: { type: "boolean" },
+                requestFeedback: { type: "boolean" },
+              },
+              required: ["name", "path", "kind", "sizeBytes", "updatedAt"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["artifacts"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    artifactRead: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          name: { type: "string" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          artifact: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              path: { type: "string" },
+              kind: { type: "string", enum: ["markdown", "text", "binary"] },
+              sizeBytes: { type: "number" },
+              updatedAt: { type: "string" },
+              summary: { type: "string" },
+              userFacing: { type: "boolean" },
+              requestFeedback: { type: "boolean" },
+            },
+            required: ["name", "path", "kind", "sizeBytes", "updatedAt"],
+            additionalProperties: false,
+          },
+          content: { type: "string" },
+          isBinary: { type: "boolean" },
+          truncated: { type: "boolean" },
+          lineCount: { type: "number" },
+        },
+        required: ["cascadeId", "artifact", "content", "isBinary", "truncated", "lineCount"],
         additionalProperties: false,
       },
       errors: CommonErrors,

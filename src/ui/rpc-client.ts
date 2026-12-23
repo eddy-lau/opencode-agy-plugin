@@ -3,6 +3,8 @@ import path from "node:path"
 import type { usePlugin } from "@opencode/plugin/tui"
 import {
   AgyRpc,
+  type RpcArtifactReadResponse,
+  type RpcArtifactsListResponse,
   type RpcAttachNativeResponse,
   type RpcBindImportedResponse,
   type RpcForkCascadeResponse,
@@ -121,6 +123,8 @@ export interface TypedAgyRpcClient {
   }): Promise<{ removed: boolean; bucket: "allow" | "deny" | "ask"; rule: string; path: string }>
   authLogin(input: { methodId: string; apiKey?: string }): Promise<{ ok: boolean; methodId: string }>
   authLogout(): Promise<{ ok: boolean }>
+  artifactsList(input?: { sessionID?: string; cascadeId?: string }): Promise<RpcArtifactsListResponse>
+  artifactRead(input: { sessionID?: string; cascadeId?: string; name: string }): Promise<RpcArtifactReadResponse>
   sessionBindingGet(input?: { sessionID?: string }): Promise<RpcSessionBindingState>
   skipPermissionsSet(input: { enabled: boolean }): Promise<{ skipPermissions: boolean; restarted: boolean }>
   trafficList(input?: {
@@ -234,6 +238,10 @@ export function createTypedAgyRpc(
       raw.authLogin(input, opts()) as Promise<{ ok: boolean; methodId: string }>,
     authLogout: () =>
       raw.authLogout({}, opts()) as Promise<{ ok: boolean }>,
+    artifactsList: (input = {}) =>
+      raw.artifactsList(input, opts()) as Promise<RpcArtifactsListResponse>,
+    artifactRead: (input) =>
+      raw.artifactRead(input, opts()) as Promise<RpcArtifactReadResponse>,
     sessionBindingGet: (input = {}) =>
       raw.sessionBindingGet(input, opts()) as Promise<RpcSessionBindingState>,
     skipPermissionsSet: (input) =>

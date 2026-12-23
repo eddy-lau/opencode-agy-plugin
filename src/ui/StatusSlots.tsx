@@ -417,6 +417,7 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"))
   const effortClick = createClickHandlers(() => context.keymap.dispatch("agy.effort"))
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"))
+  const artifactClick = createClickHandlers(() => context.keymap.dispatch("agy.artifact"))
   const usageRefreshClick = createClickHandlers(
     () => void fetchSharedUsage(context, { force: true, notifyOnError: true }),
   )
@@ -477,8 +478,16 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
             {`effort: ${binding()?.thoughtLevel || "default"} (/agy-effort)`}
           </text>
         </box>
-        <box onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
-          <text fg={context.theme.text.faint} selectable={false}>open /agy-traffic</text>
+        <box flexDirection="row" gap={1}>
+          <box onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>
+            <text fg={context.theme.text.faint} selectable={false}>/agy-traffic</text>
+          </box>
+          <Show when={binding()?.cascadeId}>
+            <text fg={context.theme.text.faint} selectable={false}>·</text>
+            <box onMouseDown={artifactClick.onMouseDown} onMouseUp={artifactClick.onMouseUp}>
+              <text fg={context.theme.text.faint} selectable={false}>/artifact</text>
+            </box>
+          </Show>
         </box>
       </Show>
       <box flexDirection="column" marginTop={1}>

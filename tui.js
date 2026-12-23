@@ -1,8 +1,8 @@
 // @bun
 // src/tui.tsx
-import { createComponent as _$createComponent4 } from "@opentui/solid";
+import { createComponent as _$createComponent5 } from "@opentui/solid";
 import { Plugin } from "@opencode/plugin/tui";
-import { Show as Show4, createEffect as createEffect4, createSignal as createSignal4 } from "solid-js";
+import { Switch, Match, createEffect as createEffect5, createSignal as createSignal5 } from "solid-js";
 
 // src/rpc.ts
 function formatRpcError(err) {
@@ -979,6 +979,84 @@ var AgyRpc = {
       },
       errors: CommonErrors
     },
+    artifactsList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          brainDir: { type: "string" },
+          artifacts: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                path: { type: "string" },
+                kind: { type: "string", enum: ["markdown", "text", "binary"] },
+                sizeBytes: { type: "number" },
+                updatedAt: { type: "string" },
+                summary: { type: "string" },
+                userFacing: { type: "boolean" },
+                requestFeedback: { type: "boolean" }
+              },
+              required: ["name", "path", "kind", "sizeBytes", "updatedAt"],
+              additionalProperties: false
+            }
+          }
+        },
+        required: ["artifacts"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    artifactRead: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          name: { type: "string" }
+        },
+        required: ["name"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          artifact: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              path: { type: "string" },
+              kind: { type: "string", enum: ["markdown", "text", "binary"] },
+              sizeBytes: { type: "number" },
+              updatedAt: { type: "string" },
+              summary: { type: "string" },
+              userFacing: { type: "boolean" },
+              requestFeedback: { type: "boolean" }
+            },
+            required: ["name", "path", "kind", "sizeBytes", "updatedAt"],
+            additionalProperties: false
+          },
+          content: { type: "string" },
+          isBinary: { type: "boolean" },
+          truncated: { type: "boolean" },
+          lineCount: { type: "number" }
+        },
+        required: ["cascadeId", "artifact", "content", "isBinary", "truncated", "lineCount"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -1091,6 +1169,19 @@ var AgyRpc = {
   }
 };
 
+// src/ui/ArtifactPane.tsx
+import { use as _$use } from "@opentui/solid";
+import { memo as _$memo } from "@opentui/solid";
+import { createTextNode as _$createTextNode } from "@opentui/solid";
+import { insertNode as _$insertNode } from "@opentui/solid";
+import { createComponent as _$createComponent } from "@opentui/solid";
+import { effect as _$effect } from "@opentui/solid";
+import { insert as _$insert } from "@opentui/solid";
+import { setProp as _$setProp } from "@opentui/solid";
+import { createElement as _$createElement } from "@opentui/solid";
+import { usePlugin } from "@opencode/plugin/tui";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+
 // src/ui/clipboard.ts
 import { spawnSync } from "child_process";
 function copyToClipboard(text) {
@@ -1112,6 +1203,918 @@ function copyToClipboard(text) {
     } catch {}
   }
   return false;
+}
+
+// src/ui/rpc-client.ts
+import fs from "fs";
+import path from "path";
+function createTypedAgyRpc(client, getLocation) {
+  const raw = client.rpc(AgyRpc);
+  const opts = () => {
+    const location = getLocation?.();
+    return location ? { location } : undefined;
+  };
+  return {
+    status: () => raw.status({}, opts()),
+    sessionsList: (input = {}) => raw.sessionsList(input, opts()),
+    submitInteraction: (input) => raw.submitInteraction(input, opts()),
+    proceed: (input) => raw.proceed(input, opts()),
+    stop: (input) => raw.stop(input, opts()),
+    sessionDelete: (input) => raw.sessionDelete(input, opts()),
+    modelsList: (input = {}) => raw.modelsList(input, opts()),
+    modesList: (input = {}) => raw.modesList(input, opts()),
+    modeSet: (input) => raw.modeSet(input, opts()),
+    slashCommandsList: (input = {}) => raw.slashCommandsList(input, opts()),
+    sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
+    sessionHistoryPrepare: (input) => raw.sessionHistoryPrepare(input, opts()),
+    sessionBindImported: (input) => raw.sessionBindImported(input, opts()),
+    sessionForkCascade: (input) => raw.sessionForkCascade(input, opts()),
+    thoughtLevelList: (input = {}) => raw.thoughtLevelList(input, opts()),
+    thoughtLevelSet: (input) => raw.thoughtLevelSet(input, opts()),
+    permissionsList: () => raw.permissionsList({}, opts()),
+    permissionRemove: (input) => raw.permissionRemove(input, opts()),
+    authLogin: (input) => raw.authLogin(input, opts()),
+    authLogout: () => raw.authLogout({}, opts()),
+    artifactsList: (input = {}) => raw.artifactsList(input, opts()),
+    artifactRead: (input) => raw.artifactRead(input, opts()),
+    sessionBindingGet: (input = {}) => raw.sessionBindingGet(input, opts()),
+    skipPermissionsSet: (input) => raw.skipPermissionsSet(input, opts()),
+    trafficList: (input = {}) => raw.trafficList(input, opts()),
+    trafficSubscribe: (input) => raw.trafficSubscribe(input, opts()),
+    trafficUnsubscribe: (input) => raw.trafficUnsubscribe(input, opts()),
+    trafficClear: (input = {}) => raw.trafficClear(input, opts()),
+    usageGet: (input = {}) => raw.usageGet(input, opts()),
+    pendingInteractionGet: (input) => raw.pendingInteractionGet(input, opts()),
+    on(name, handler) {
+      return raw.events.on(name, (event) => handler(event));
+    }
+  };
+}
+function canonicalizeDir(dir) {
+  const fallback = dir && dir.trim() ? dir.trim() : "/";
+  const resolved = path.resolve(fallback);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+function formatShortAge(ts) {
+  if (!ts)
+    return "";
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms))
+    return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60)
+    return `${sec}s`;
+  if (sec < 3600)
+    return `${Math.floor(sec / 60)}m`;
+  if (sec < 86400)
+    return `${Math.floor(sec / 3600)}h`;
+  return `${Math.floor(sec / 86400)}d`;
+}
+function truncate(text, max) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (max < 2)
+    return s;
+  return s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
+}
+
+// src/ui/ArtifactPane.tsx
+var WIDE_PANEL_BREAKPOINT = 100;
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0)
+    return "0B";
+  if (bytes >= 1048576)
+    return `${(bytes / 1048576).toFixed(1)}MB`;
+  if (bytes >= 1024)
+    return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${bytes}B`;
+}
+function cleanInlineMarkdown(line) {
+  return line.replace(/!\[([^\]]*)\]\([^)]+\)/g, (_m, alt) => `[image: ${alt || "file"}]`).replace(/\[([^\]]+)\]\((?:file:\/\/|https?:\/\/|#)[^)]+\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, "$1$2");
+}
+function parseArtifactLines(content, rawMode) {
+  if (!content)
+    return [];
+  const rawLines = content.replace(/\r\n/g, `
+`).split(`
+`);
+  if (rawMode) {
+    return rawLines.map((line) => ({
+      kind: line ? "text" : "blank",
+      text: line
+    }));
+  }
+  const out = [];
+  let inFence = false;
+  let fenceChar = "`";
+  let fenceLen = 3;
+  let activeAlert = null;
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const lang = (fenceMatch[2] || "").trim();
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+        activeAlert = null;
+        out.push({
+          kind: "code_fence",
+          text: lang ? `\u2500\u2500\u2500 ${lang} \u2500\u2500\u2500` : "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        });
+        continue;
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && !lang) {
+        inFence = false;
+        out.push({
+          kind: "code_fence",
+          text: "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        });
+        continue;
+      }
+    }
+    if (inFence) {
+      out.push({
+        kind: "code_line",
+        text: `  ${raw}`
+      });
+      continue;
+    }
+    if (!trimmed) {
+      activeAlert = null;
+      out.push({
+        kind: "blank",
+        text: ""
+      });
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      activeAlert = null;
+      out.push({
+        kind: "hr",
+        text: "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+      });
+      continue;
+    }
+    const headingMatch = raw.match(/^(#{1,6})\s+(.*)$/);
+    if (headingMatch) {
+      activeAlert = null;
+      const level = headingMatch[1].length;
+      const body = cleanInlineMarkdown(headingMatch[2].trim());
+      if (level === 1) {
+        out.push({
+          kind: "h1",
+          text: body.toUpperCase()
+        });
+      } else if (level === 2) {
+        out.push({
+          kind: "h2",
+          text: `\u258C ${body}`
+        });
+      } else {
+        out.push({
+          kind: "h3",
+          text: `${"#".repeat(level)} ${body}`
+        });
+      }
+      continue;
+    }
+    const quoteMatch = raw.match(/^\s*>\s?(.*)$/);
+    if (quoteMatch) {
+      const inner = quoteMatch[1].trim();
+      const alertMatch = inner.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+      if (alertMatch) {
+        const tag = alertMatch[1].toUpperCase();
+        const rest = cleanInlineMarkdown(alertMatch[2].trim());
+        const kindMap = {
+          NOTE: "alert_note",
+          TIP: "alert_tip",
+          IMPORTANT: "alert_important",
+          WARNING: "alert_warning",
+          CAUTION: "alert_caution"
+        };
+        activeAlert = kindMap[tag] ?? "quote";
+        out.push({
+          kind: activeAlert,
+          text: rest ? `\u2502 [${tag}] ${rest}` : `\u2502 [${tag}]`
+        });
+      } else {
+        out.push({
+          kind: activeAlert ?? "quote",
+          text: `\u2502 ${cleanInlineMarkdown(quoteMatch[1])}`
+        });
+      }
+      continue;
+    }
+    activeAlert = null;
+    if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+      out.push({
+        kind: "table",
+        text: cleanInlineMarkdown(raw)
+      });
+      continue;
+    }
+    const listMatch = raw.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+    if (listMatch) {
+      const indent = listMatch[1];
+      const marker = listMatch[2];
+      let body = cleanInlineMarkdown(listMatch[3]);
+      body = body.replace(/^\[x\]\s+/i, "[\u2713] ").replace(/^\[\s\]\s+/, "[ ] ");
+      const bullet = /^\d+\.$/.test(marker) ? marker : "\u2022";
+      out.push({
+        kind: "list",
+        text: `${indent}${bullet} ${body}`
+      });
+      continue;
+    }
+    out.push({
+      kind: "text",
+      text: cleanInlineMarkdown(raw)
+    });
+  }
+  return out;
+}
+function ArtifactPane(props) {
+  const context = usePlugin();
+  const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
+  const [artifacts, setArtifacts] = createSignal([]);
+  const [cascadeId, setCascadeId] = createSignal("");
+  const [selectedName, setSelectedName] = createSignal("");
+  const [loaded, setLoaded] = createSignal(null);
+  const [rawMode, setRawMode] = createSignal(false);
+  const [subFocus, setSubFocus] = createSignal("content");
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let listScrollRef;
+  let contentScrollRef;
+  let listSeq = 0;
+  let readSeq = 0;
+  const showSideList = () => props.panel.width >= WIDE_PANEL_BREAKPOINT && artifacts().length > 1;
+  const listWidth = () => showSideList() ? Math.min(36, Math.max(24, Math.floor(props.panel.width * 0.28))) : 0;
+  const selectedIndex = createMemo(() => {
+    const cur = selectedName();
+    if (!cur)
+      return -1;
+    return artifacts().findIndex((a) => a.name === cur);
+  });
+  const renderedLines = createMemo(() => {
+    const doc = loaded();
+    if (!doc || doc.isBinary)
+      return [];
+    const treatRaw = rawMode() || doc.artifact.kind !== "markdown";
+    return parseArtifactLines(doc.content, treatRaw);
+  });
+  const loadContent = async (name) => {
+    const sid = props.panel.sessionID;
+    if (!sid || !name) {
+      setLoaded(null);
+      return;
+    }
+    const ticket = ++readSeq;
+    setLoading(true);
+    setError("");
+    try {
+      const res = await rpc.artifactRead({
+        sessionID: sid,
+        name
+      });
+      if (ticket !== readSeq)
+        return;
+      setLoaded(res);
+      queueMicrotask(() => contentScrollRef?.scrollTo(0));
+    } catch (err) {
+      if (ticket !== readSeq)
+        return;
+      setError(formatRpcError(err));
+      setLoaded(null);
+    } finally {
+      if (ticket === readSeq)
+        setLoading(false);
+    }
+  };
+  const refreshList = async (preferredName) => {
+    const sid = props.panel.sessionID;
+    if (!sid)
+      return;
+    const ticket = ++listSeq;
+    setLoading(true);
+    setError("");
+    try {
+      const res = await rpc.artifactsList({
+        sessionID: sid
+      });
+      if (ticket !== listSeq)
+        return;
+      setCascadeId(res.cascadeId || "");
+      setArtifacts(res.artifacts);
+      if (res.artifacts.length === 0) {
+        setSelectedName("");
+        setLoaded(null);
+        return;
+      }
+      const wanted = preferredName || selectedName();
+      const target = wanted && res.artifacts.find((a) => a.name === wanted)?.name || res.artifacts[0].name;
+      setSelectedName(target);
+      await loadContent(target);
+    } catch (err) {
+      if (ticket !== listSeq)
+        return;
+      setError(formatRpcError(err));
+    } finally {
+      if (ticket === listSeq)
+        setLoading(false);
+    }
+  };
+  createEffect(() => {
+    props.panel.sessionID;
+    const p = props.preset();
+    p.version;
+    refreshList(p.name);
+  });
+  createEffect(() => {
+    if (!showSideList() && subFocus() === "list") {
+      setSubFocus("content");
+    }
+  });
+  const selectRelative = (delta) => {
+    const list = artifacts();
+    if (list.length === 0)
+      return;
+    const cur = selectedIndex();
+    const base = cur < 0 ? 0 : cur;
+    const nextIdx = Math.max(0, Math.min(list.length - 1, base + delta));
+    const next = list[nextIdx];
+    if (!next || next.name === selectedName())
+      return;
+    setSelectedName(next.name);
+    loadContent(next.name);
+  };
+  const handleCopyContent = () => {
+    const doc = loaded();
+    if (!doc)
+      return;
+    if (doc.isBinary) {
+      handleCopyPath();
+      return;
+    }
+    const ok = copyToClipboard(doc.content);
+    context.ui.toast.show({
+      title: "Antigravity artifact",
+      message: ok ? `Copied ${doc.artifact.name} (${formatBytes(doc.artifact.sizeBytes)})` : "Clipboard copy failed",
+      variant: ok ? "success" : "warning",
+      duration: 2200
+    });
+  };
+  const handleCopyPath = () => {
+    const doc = loaded();
+    const pathText = doc?.artifact.path;
+    if (!pathText)
+      return;
+    const ok = copyToClipboard(pathText);
+    context.ui.toast.show({
+      title: "Antigravity artifact",
+      message: ok ? `Copied path: ${pathText}` : pathText,
+      variant: ok ? "success" : "info",
+      duration: 2400
+    });
+  };
+  context.keymap.layer(() => ({
+    mode: "global",
+    priority: 25,
+    enabled: () => props.panel.focused,
+    commands: [{
+      id: "agy.artifact.down",
+      bind: "j",
+      run: () => {
+        if (subFocus() === "list")
+          selectRelative(1);
+        else
+          contentScrollRef?.scrollBy(3);
+      }
+    }, {
+      id: "agy.artifact.down.arrow",
+      bind: "down",
+      run: () => {
+        if (subFocus() === "list")
+          selectRelative(1);
+        else
+          contentScrollRef?.scrollBy(3);
+      }
+    }, {
+      id: "agy.artifact.up",
+      bind: "k",
+      run: () => {
+        if (subFocus() === "list")
+          selectRelative(-1);
+        else
+          contentScrollRef?.scrollBy(-3);
+      }
+    }, {
+      id: "agy.artifact.up.arrow",
+      bind: "up",
+      run: () => {
+        if (subFocus() === "list")
+          selectRelative(-1);
+        else
+          contentScrollRef?.scrollBy(-3);
+      }
+    }, {
+      id: "agy.artifact.fast.down",
+      bind: "shift+j",
+      run: () => contentScrollRef?.scrollBy(12)
+    }, {
+      id: "agy.artifact.fast.up",
+      bind: "shift+k",
+      run: () => contentScrollRef?.scrollBy(-12)
+    }, {
+      id: "agy.artifact.pgdn",
+      bind: "pagedown",
+      run: () => contentScrollRef?.scrollBy(1, "viewport")
+    }, {
+      id: "agy.artifact.pgup",
+      bind: "pageup",
+      run: () => contentScrollRef?.scrollBy(-1, "viewport")
+    }, {
+      id: "agy.artifact.top",
+      bind: "g",
+      run: () => contentScrollRef?.scrollTo(0)
+    }, {
+      id: "agy.artifact.bottom",
+      bind: "shift+g",
+      run: () => contentScrollRef?.scrollBy(Number.MAX_SAFE_INTEGER)
+    }, {
+      id: "agy.artifact.next",
+      bind: "n",
+      run: () => selectRelative(1)
+    }, {
+      id: "agy.artifact.prev",
+      bind: "p",
+      run: () => selectRelative(-1)
+    }, {
+      id: "agy.artifact.switch-pane",
+      bind: "tab",
+      run: () => {
+        if (showSideList()) {
+          setSubFocus((z) => z === "list" ? "content" : "list");
+        }
+      }
+    }, {
+      id: "agy.artifact.pick",
+      bind: "o",
+      run: () => props.onPickArtifact()
+    }, {
+      id: "agy.artifact.raw",
+      bind: "w",
+      run: () => setRawMode((v) => !v)
+    }, {
+      id: "agy.artifact.copy-content",
+      bind: "y",
+      run: () => handleCopyContent()
+    }, {
+      id: "agy.artifact.copy-path",
+      bind: "c",
+      run: () => handleCopyPath()
+    }, {
+      id: "agy.artifact.refresh",
+      bind: "r",
+      run: () => void refreshList(selectedName())
+    }, {
+      id: "agy.artifact.fullscreen",
+      bind: "f",
+      run: () => props.panel.toggleFullscreen()
+    }, {
+      id: "agy.artifact.close",
+      bind: "escape",
+      run: () => props.panel.close()
+    }]
+  }));
+  onCleanup(() => {
+    listSeq += 1;
+    readSeq += 1;
+  });
+  const lineColor = (kind) => {
+    switch (kind) {
+      case "h1":
+      case "h2":
+      case "h3":
+        return context.theme.markdown.heading;
+      case "hr":
+        return context.theme.markdown.horizontalRule;
+      case "code_fence":
+        return context.theme.text.faint;
+      case "code_line":
+        return context.theme.markdown.codeBlock;
+      case "quote":
+        return context.theme.markdown.blockQuote;
+      case "alert_note":
+        return context.theme.text.feedback.info.base;
+      case "alert_tip":
+        return context.theme.text.feedback.success.base;
+      case "alert_important":
+        return context.theme.text.action.primary.base;
+      case "alert_warning":
+        return context.theme.text.feedback.warning.base;
+      case "alert_caution":
+        return context.theme.text.feedback.error.base;
+      case "table":
+        return context.theme.markdown.code;
+      case "list":
+        return context.theme.markdown.text;
+      default:
+        return context.theme.markdown.text;
+    }
+  };
+  const activeSummary = () => loaded()?.artifact ?? artifacts().find((a) => a.name === selectedName());
+  const headerTitle = () => {
+    const active = activeSummary();
+    if (active) {
+      const reviewTag = active.requestFeedback ? " [review]" : "";
+      return `${active.name}${reviewTag}`;
+    }
+    const cid = cascadeId();
+    return cid ? `artifacts \xB7 ${cid.slice(0, 8)}` : "artifacts";
+  };
+  const metaLine = () => {
+    const doc = loaded();
+    if (!doc)
+      return "";
+    const parts = [formatBytes(doc.artifact.sizeBytes), doc.isBinary ? "binary" : `${doc.lineCount} lines`, formatShortAge(doc.artifact.updatedAt)];
+    if (doc.truncated)
+      parts.push("TRUNCATED");
+    return parts.join(" \xB7 ");
+  };
+  return (() => {
+    var _el$ = _$createElement("box"), _el$2 = _$createElement("box"), _el$3 = _$createElement("box"), _el$4 = _$createElement("text"), _el$5 = _$createElement("box"), _el$7 = _$createElement("text"), _el$9 = _$createElement("box"), _el$0 = _$createElement("box"), _el$1 = _$createElement("text"), _el$12 = _$createElement("text"), _el$14 = _$createElement("text"), _el$16 = _$createElement("box"), _el$17 = _$createElement("text"), _el$19 = _$createElement("text"), _el$20 = _$createElement("box"), _el$23 = _$createElement("box"), _el$26 = _$createElement("box"), _el$27 = _$createElement("text");
+    _$insertNode(_el$, _el$2);
+    _$insertNode(_el$, _el$20);
+    _$insertNode(_el$, _el$26);
+    _$setProp(_el$, "flexDirection", "column");
+    _$setProp(_el$, "width", "100%");
+    _$setProp(_el$, "height", "100%");
+    _$setProp(_el$, "onMouseDown", () => props.panel.focus());
+    _$insertNode(_el$2, _el$3);
+    _$insertNode(_el$2, _el$9);
+    _$setProp(_el$2, "flexDirection", "column");
+    _$setProp(_el$2, "flexShrink", 0);
+    _$setProp(_el$2, "width", "100%");
+    _$setProp(_el$2, "paddingLeft", 1);
+    _$setProp(_el$2, "paddingRight", 1);
+    _$setProp(_el$2, "border", true);
+    _$insertNode(_el$3, _el$4);
+    _$insertNode(_el$3, _el$5);
+    _$setProp(_el$3, "flexDirection", "row");
+    _$setProp(_el$3, "justifyContent", "space-between");
+    _$setProp(_el$3, "width", "100%");
+    _$setProp(_el$4, "wrapMode", "none");
+    _$insert(_el$4, () => truncate(headerTitle(), Math.max(14, props.panel.width - 18)));
+    _$insertNode(_el$5, _el$7);
+    _$setProp(_el$5, "flexDirection", "row");
+    _$setProp(_el$5, "gap", 1);
+    _$setProp(_el$5, "flexShrink", 0);
+    _$insert(_el$5, _$createComponent(Show, {
+      get when() {
+        return artifacts().length > 0;
+      },
+      get children() {
+        var _el$6 = _$createElement("text");
+        _$setProp(_el$6, "wrapMode", "none");
+        _$insert(_el$6, () => `${Math.max(1, selectedIndex() + 1)}/${artifacts().length}`);
+        _$effect((_$p) => _$setProp(_el$6, "fg", context.theme.text.faint, _$p));
+        return _el$6;
+      }
+    }), _el$7);
+    _$insertNode(_el$7, _$createTextNode(`[x]`));
+    _$setProp(_el$7, "wrapMode", "none");
+    _$setProp(_el$7, "onMouseDown", () => props.panel.close());
+    _$insertNode(_el$9, _el$0);
+    _$insertNode(_el$9, _el$16);
+    _$setProp(_el$9, "flexDirection", "row");
+    _$setProp(_el$9, "justifyContent", "space-between");
+    _$setProp(_el$9, "width", "100%");
+    _$insertNode(_el$0, _el$1);
+    _$insertNode(_el$0, _el$12);
+    _$insertNode(_el$0, _el$14);
+    _$setProp(_el$0, "flexDirection", "row");
+    _$setProp(_el$0, "gap", 1);
+    _$setProp(_el$0, "flexShrink", 1);
+    _$insertNode(_el$1, _$createTextNode(`[o] list`));
+    _$setProp(_el$1, "wrapMode", "none");
+    _$setProp(_el$1, "onMouseDown", () => props.onPickArtifact());
+    _$insert(_el$0, _$createComponent(Show, {
+      get when() {
+        return loaded()?.artifact.kind === "markdown";
+      },
+      get children() {
+        var _el$11 = _$createElement("text");
+        _$setProp(_el$11, "wrapMode", "none");
+        _$setProp(_el$11, "onMouseDown", () => setRawMode((v) => !v));
+        _$insert(_el$11, () => rawMode() ? "[w] raw" : "[w] md");
+        _$effect((_$p) => _$setProp(_el$11, "fg", rawMode() ? context.theme.text.feedback.info.base : context.theme.text.muted, _$p));
+        return _el$11;
+      }
+    }), _el$12);
+    _$insertNode(_el$12, _$createTextNode(`[y] copy`));
+    _$setProp(_el$12, "wrapMode", "none");
+    _$setProp(_el$12, "onMouseDown", () => handleCopyContent());
+    _$insertNode(_el$14, _$createTextNode(`[c] path`));
+    _$setProp(_el$14, "wrapMode", "none");
+    _$setProp(_el$14, "onMouseDown", () => handleCopyPath());
+    _$insertNode(_el$16, _el$17);
+    _$insertNode(_el$16, _el$19);
+    _$setProp(_el$16, "flexDirection", "row");
+    _$setProp(_el$16, "gap", 1);
+    _$setProp(_el$16, "flexShrink", 0);
+    _$insertNode(_el$17, _$createTextNode(`[r]`));
+    _$setProp(_el$17, "wrapMode", "none");
+    _$setProp(_el$17, "onMouseDown", () => void refreshList(selectedName()));
+    _$setProp(_el$19, "wrapMode", "none");
+    _$setProp(_el$19, "onMouseDown", () => props.panel.toggleFullscreen());
+    _$insert(_el$19, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
+    _$insertNode(_el$20, _el$23);
+    _$setProp(_el$20, "flexDirection", "row");
+    _$setProp(_el$20, "flexGrow", 1);
+    _$setProp(_el$20, "minHeight", 0);
+    _$setProp(_el$20, "width", "100%");
+    _$insert(_el$20, _$createComponent(Show, {
+      get when() {
+        return showSideList();
+      },
+      get children() {
+        var _el$21 = _$createElement("box"), _el$22 = _$createElement("scrollbox");
+        _$insertNode(_el$21, _el$22);
+        _$setProp(_el$21, "flexDirection", "column");
+        _$setProp(_el$21, "height", "100%");
+        _$setProp(_el$21, "flexShrink", 0);
+        _$setProp(_el$21, "border", true);
+        _$setProp(_el$21, "onMouseDown", () => {
+          props.panel.focus();
+          setSubFocus("list");
+        });
+        var _ref$ = listScrollRef;
+        typeof _ref$ === "function" ? _$use(_ref$, _el$22) : listScrollRef = _el$22;
+        _$setProp(_el$22, "width", "100%");
+        _$setProp(_el$22, "flexGrow", 1);
+        _$setProp(_el$22, "minHeight", 0);
+        _$insert(_el$22, _$createComponent(For, {
+          get each() {
+            return artifacts();
+          },
+          children: (item) => {
+            const isSel = () => selectedName() === item.name;
+            const rowMax = () => Math.max(12, listWidth() - 4);
+            return (() => {
+              var _el$28 = _$createElement("box"), _el$29 = _$createElement("text"), _el$30 = _$createElement("text");
+              _$insertNode(_el$28, _el$29);
+              _$insertNode(_el$28, _el$30);
+              _$setProp(_el$28, "flexDirection", "column");
+              _$setProp(_el$28, "width", "100%");
+              _$setProp(_el$28, "paddingLeft", 1);
+              _$setProp(_el$28, "paddingRight", 1);
+              _$setProp(_el$28, "onMouseDown", () => {
+                props.panel.focus();
+                setSubFocus("list");
+                if (selectedName() !== item.name) {
+                  setSelectedName(item.name);
+                  loadContent(item.name);
+                }
+              });
+              _$setProp(_el$29, "wrapMode", "none");
+              _$insert(_el$29, () => truncate(`${isSel() ? "\u25B8 " : "  "}${item.name}`, rowMax()));
+              _$setProp(_el$30, "wrapMode", "none");
+              _$insert(_el$30, () => truncate(`  ${formatShortAge(item.updatedAt)} \xB7 ${formatBytes(item.sizeBytes)}${item.requestFeedback ? " \xB7 review" : ""}`, rowMax()));
+              _$effect((_p$) => {
+                var _v$16 = isSel() ? context.theme.background.raised.high : undefined, _v$17 = isSel() ? context.theme.text.action.primary.base : item.requestFeedback ? context.theme.text.feedback.info.base : context.theme.text.base, _v$18 = context.theme.text.faint;
+                _v$16 !== _p$.e && (_p$.e = _$setProp(_el$28, "backgroundColor", _v$16, _p$.e));
+                _v$17 !== _p$.t && (_p$.t = _$setProp(_el$29, "fg", _v$17, _p$.t));
+                _v$18 !== _p$.a && (_p$.a = _$setProp(_el$30, "fg", _v$18, _p$.a));
+                return _p$;
+              }, {
+                e: undefined,
+                t: undefined,
+                a: undefined
+              });
+              return _el$28;
+            })();
+          }
+        }));
+        _$effect((_p$) => {
+          var _v$ = listWidth(), _v$2 = props.panel.focused && subFocus() === "list" ? context.theme.text.action.primary.base : context.theme.border.base, _v$3 = context.theme.background.raised.base;
+          _v$ !== _p$.e && (_p$.e = _$setProp(_el$21, "width", _v$, _p$.e));
+          _v$2 !== _p$.t && (_p$.t = _$setProp(_el$21, "borderColor", _v$2, _p$.t));
+          _v$3 !== _p$.a && (_p$.a = _$setProp(_el$21, "backgroundColor", _v$3, _p$.a));
+          return _p$;
+        }, {
+          e: undefined,
+          t: undefined,
+          a: undefined
+        });
+        return _el$21;
+      }
+    }), _el$23);
+    _$setProp(_el$23, "flexDirection", "column");
+    _$setProp(_el$23, "flexGrow", 1);
+    _$setProp(_el$23, "minHeight", 0);
+    _$setProp(_el$23, "border", true);
+    _$setProp(_el$23, "onMouseDown", () => {
+      props.panel.focus();
+      setSubFocus("content");
+    });
+    _$insert(_el$23, _$createComponent(Show, {
+      get when() {
+        return error();
+      },
+      get children() {
+        var _el$24 = _$createElement("box"), _el$25 = _$createElement("text");
+        _$insertNode(_el$24, _el$25);
+        _$setProp(_el$24, "padding", 1);
+        _$insert(_el$25, error);
+        _$effect((_$p) => _$setProp(_el$25, "fg", context.theme.text.feedback.error.base, _$p));
+        return _el$24;
+      }
+    }), null);
+    _$insert(_el$23, _$createComponent(Show, {
+      get when() {
+        return loaded();
+      },
+      get fallback() {
+        return (() => {
+          var _el$31 = _$createElement("box"), _el$32 = _$createElement("text"), _el$33 = _$createElement("text");
+          _$insertNode(_el$31, _el$32);
+          _$insertNode(_el$31, _el$33);
+          _$setProp(_el$31, "flexDirection", "column");
+          _$setProp(_el$31, "padding", 1);
+          _$setProp(_el$31, "gap", 1);
+          _$setProp(_el$31, "flexGrow", 1);
+          _$insert(_el$32, () => loading() ? "Loading artifact\u2026" : "No artifacts found for this agy session.");
+          _$insert(_el$33, (() => {
+            var _c$ = _$memo(() => !!cascadeId());
+            return () => _c$() ? `Brain dir: ~/.gemini/antigravity-cli/brain/${cascadeId()}` : "Open or attach an agy session with /agy first.";
+          })());
+          _$effect((_p$) => {
+            var _v$19 = context.theme.text.muted, _v$20 = context.theme.text.faint;
+            _v$19 !== _p$.e && (_p$.e = _$setProp(_el$32, "fg", _v$19, _p$.e));
+            _v$20 !== _p$.t && (_p$.t = _$setProp(_el$33, "fg", _v$20, _p$.t));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined
+          });
+          return _el$31;
+        })();
+      },
+      children: (doc) => [(() => {
+        var _el$34 = _$createElement("box"), _el$35 = _$createElement("text");
+        _$insertNode(_el$34, _el$35);
+        _$setProp(_el$34, "flexDirection", "column");
+        _$setProp(_el$34, "flexShrink", 0);
+        _$setProp(_el$34, "width", "100%");
+        _$setProp(_el$34, "paddingLeft", 1);
+        _$setProp(_el$34, "paddingRight", 1);
+        _$setProp(_el$35, "wrapMode", "none");
+        _$insert(_el$35, () => truncate(metaLine(), Math.max(16, props.panel.width - listWidth() - 4)));
+        _$insert(_el$34, _$createComponent(Show, {
+          get when() {
+            return doc().artifact.summary;
+          },
+          children: (sum) => (() => {
+            var _el$37 = _$createElement("text");
+            _$setProp(_el$37, "wrapMode", "word");
+            _$insert(_el$37, () => truncate(sum(), 240));
+            _$effect((_$p) => _$setProp(_el$37, "fg", context.theme.text.muted, _$p));
+            return _el$37;
+          })()
+        }), null);
+        _$effect((_p$) => {
+          var _v$21 = context.theme.background.raised.base, _v$22 = context.theme.text.faint;
+          _v$21 !== _p$.e && (_p$.e = _$setProp(_el$34, "backgroundColor", _v$21, _p$.e));
+          _v$22 !== _p$.t && (_p$.t = _$setProp(_el$35, "fg", _v$22, _p$.t));
+          return _p$;
+        }, {
+          e: undefined,
+          t: undefined
+        });
+        return _el$34;
+      })(), _$createComponent(Show, {
+        get when() {
+          return !doc().isBinary;
+        },
+        get fallback() {
+          return (() => {
+            var _el$38 = _$createElement("box"), _el$39 = _$createElement("text"), _el$40 = _$createElement("text"), _el$41 = _$createElement("text"), _el$42 = _$createElement("text");
+            _$insertNode(_el$38, _el$39);
+            _$insertNode(_el$38, _el$40);
+            _$insertNode(_el$38, _el$41);
+            _$insertNode(_el$38, _el$42);
+            _$setProp(_el$38, "flexDirection", "column");
+            _$setProp(_el$38, "padding", 1);
+            _$setProp(_el$38, "gap", 1);
+            _$setProp(_el$38, "flexGrow", 1);
+            _$insert(_el$39, () => `Binary artifact (${doc().artifact.name})`);
+            _$insert(_el$40, () => `Size: ${formatBytes(doc().artifact.sizeBytes)} \xB7 Updated: ${formatShortAge(doc().artifact.updatedAt)}`);
+            _$setProp(_el$41, "wrapMode", "word");
+            _$insert(_el$41, () => `Path: ${doc().artifact.path}`);
+            _$insertNode(_el$42, _$createTextNode(`Press [c] to copy file path to clipboard.`));
+            _$setProp(_el$42, "onMouseDown", () => handleCopyPath());
+            _$effect((_p$) => {
+              var _v$23 = context.theme.text.feedback.info.base, _v$24 = context.theme.text.muted, _v$25 = context.theme.text.faint, _v$26 = context.theme.text.action.primary.base;
+              _v$23 !== _p$.e && (_p$.e = _$setProp(_el$39, "fg", _v$23, _p$.e));
+              _v$24 !== _p$.t && (_p$.t = _$setProp(_el$40, "fg", _v$24, _p$.t));
+              _v$25 !== _p$.a && (_p$.a = _$setProp(_el$41, "fg", _v$25, _p$.a));
+              _v$26 !== _p$.o && (_p$.o = _$setProp(_el$42, "fg", _v$26, _p$.o));
+              return _p$;
+            }, {
+              e: undefined,
+              t: undefined,
+              a: undefined,
+              o: undefined
+            });
+            return _el$38;
+          })();
+        },
+        get children() {
+          var _el$36 = _$createElement("scrollbox");
+          var _ref$2 = contentScrollRef;
+          typeof _ref$2 === "function" ? _$use(_ref$2, _el$36) : contentScrollRef = _el$36;
+          _$setProp(_el$36, "width", "100%");
+          _$setProp(_el$36, "flexGrow", 1);
+          _$setProp(_el$36, "minHeight", 0);
+          _$setProp(_el$36, "paddingLeft", 1);
+          _$setProp(_el$36, "paddingRight", 1);
+          _$insert(_el$36, _$createComponent(For, {
+            get each() {
+              return renderedLines();
+            },
+            children: (line) => (() => {
+              var _el$44 = _$createElement("box"), _el$45 = _$createElement("text");
+              _$insertNode(_el$44, _el$45);
+              _$setProp(_el$44, "width", "100%");
+              _$setProp(_el$45, "wrapMode", "word");
+              _$insert(_el$45, () => line.text || " ");
+              _$effect((_p$) => {
+                var _v$27 = line.kind === "code_line" ? context.theme.background.raised.base : undefined, _v$28 = lineColor(line.kind);
+                _v$27 !== _p$.e && (_p$.e = _$setProp(_el$44, "backgroundColor", _v$27, _p$.e));
+                _v$28 !== _p$.t && (_p$.t = _$setProp(_el$45, "fg", _v$28, _p$.t));
+                return _p$;
+              }, {
+                e: undefined,
+                t: undefined
+              });
+              return _el$44;
+            })()
+          }));
+          return _el$36;
+        }
+      })]
+    }), null);
+    _$insertNode(_el$26, _el$27);
+    _$setProp(_el$26, "flexDirection", "row");
+    _$setProp(_el$26, "flexShrink", 0);
+    _$setProp(_el$26, "justifyContent", "space-between");
+    _$setProp(_el$26, "width", "100%");
+    _$setProp(_el$26, "paddingLeft", 1);
+    _$setProp(_el$26, "paddingRight", 1);
+    _$setProp(_el$27, "wrapMode", "none");
+    _$insert(_el$27, () => truncate(props.panel.focused ? "\u2191\u2193/jk scroll \xB7 J/K fast \xB7 n/p file \xB7 o list \xB7 w md/raw \xB7 y copy \xB7 c path \xB7 r reload \xB7 f full \xB7 esc close" : "click pane to focus \xB7 /artifact", Math.max(18, props.panel.width - 2)));
+    _$effect((_p$) => {
+      var _v$4 = context.theme.background.base, _v$5 = context.theme.background.raised.base, _v$6 = props.panel.focused ? context.theme.text.action.primary.base : context.theme.border.base, _v$7 = context.theme.text.base, _v$8 = context.theme.text.muted, _v$9 = context.theme.text.action.primary.base, _v$0 = context.theme.text.muted, _v$1 = context.theme.text.faint, _v$10 = context.theme.text.faint, _v$11 = context.theme.text.muted, _v$12 = props.panel.focused && subFocus() === "content" ? context.theme.text.action.primary.base : context.theme.border.base, _v$13 = context.theme.background.base, _v$14 = context.theme.background.raised.base, _v$15 = context.theme.text.faint;
+      _v$4 !== _p$.e && (_p$.e = _$setProp(_el$, "backgroundColor", _v$4, _p$.e));
+      _v$5 !== _p$.t && (_p$.t = _$setProp(_el$2, "backgroundColor", _v$5, _p$.t));
+      _v$6 !== _p$.a && (_p$.a = _$setProp(_el$2, "borderColor", _v$6, _p$.a));
+      _v$7 !== _p$.o && (_p$.o = _$setProp(_el$4, "fg", _v$7, _p$.o));
+      _v$8 !== _p$.i && (_p$.i = _$setProp(_el$7, "fg", _v$8, _p$.i));
+      _v$9 !== _p$.n && (_p$.n = _$setProp(_el$1, "fg", _v$9, _p$.n));
+      _v$0 !== _p$.s && (_p$.s = _$setProp(_el$12, "fg", _v$0, _p$.s));
+      _v$1 !== _p$.h && (_p$.h = _$setProp(_el$14, "fg", _v$1, _p$.h));
+      _v$10 !== _p$.r && (_p$.r = _$setProp(_el$17, "fg", _v$10, _p$.r));
+      _v$11 !== _p$.d && (_p$.d = _$setProp(_el$19, "fg", _v$11, _p$.d));
+      _v$12 !== _p$.l && (_p$.l = _$setProp(_el$23, "borderColor", _v$12, _p$.l));
+      _v$13 !== _p$.u && (_p$.u = _$setProp(_el$23, "backgroundColor", _v$13, _p$.u));
+      _v$14 !== _p$.c && (_p$.c = _$setProp(_el$26, "backgroundColor", _v$14, _p$.c));
+      _v$15 !== _p$.w && (_p$.w = _$setProp(_el$27, "fg", _v$15, _p$.w));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined,
+      a: undefined,
+      o: undefined,
+      i: undefined,
+      n: undefined,
+      s: undefined,
+      h: undefined,
+      r: undefined,
+      d: undefined,
+      l: undefined,
+      u: undefined,
+      c: undefined,
+      w: undefined
+    });
+    return _el$;
+  })();
 }
 
 // src/ui/history-import.ts
@@ -1352,15 +2355,15 @@ function buildOpenCodeImportPayload(prepared, opts = {}) {
 }
 
 // src/ui/PendingActionSlot.tsx
-import { effect as _$effect } from "@opentui/solid";
-import { createTextNode as _$createTextNode } from "@opentui/solid";
-import { insertNode as _$insertNode } from "@opentui/solid";
-import { insert as _$insert } from "@opentui/solid";
-import { setProp as _$setProp } from "@opentui/solid";
-import { createElement as _$createElement } from "@opentui/solid";
-import { createComponent as _$createComponent } from "@opentui/solid";
-import { usePlugin } from "@opencode/plugin/tui";
-import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { effect as _$effect2 } from "@opentui/solid";
+import { createTextNode as _$createTextNode2 } from "@opentui/solid";
+import { insertNode as _$insertNode2 } from "@opentui/solid";
+import { insert as _$insert2 } from "@opentui/solid";
+import { setProp as _$setProp2 } from "@opentui/solid";
+import { createElement as _$createElement2 } from "@opentui/solid";
+import { createComponent as _$createComponent2 } from "@opentui/solid";
+import { usePlugin as usePlugin2 } from "@opencode/plugin/tui";
+import { Show as Show2, createEffect as createEffect2, createMemo as createMemo2, createSignal as createSignal2, onCleanup as onCleanup2, onMount } from "solid-js";
 
 // src/ui/mouse.ts
 function createClickHandlers(onClick) {
@@ -1385,80 +2388,6 @@ function createClickHandlers(onClick) {
       onClick();
     }
   };
-}
-
-// src/ui/rpc-client.ts
-import fs from "fs";
-import path from "path";
-function createTypedAgyRpc(client, getLocation) {
-  const raw = client.rpc(AgyRpc);
-  const opts = () => {
-    const location = getLocation?.();
-    return location ? { location } : undefined;
-  };
-  return {
-    status: () => raw.status({}, opts()),
-    sessionsList: (input = {}) => raw.sessionsList(input, opts()),
-    submitInteraction: (input) => raw.submitInteraction(input, opts()),
-    proceed: (input) => raw.proceed(input, opts()),
-    stop: (input) => raw.stop(input, opts()),
-    sessionDelete: (input) => raw.sessionDelete(input, opts()),
-    modelsList: (input = {}) => raw.modelsList(input, opts()),
-    modesList: (input = {}) => raw.modesList(input, opts()),
-    modeSet: (input) => raw.modeSet(input, opts()),
-    slashCommandsList: (input = {}) => raw.slashCommandsList(input, opts()),
-    sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
-    sessionHistoryPrepare: (input) => raw.sessionHistoryPrepare(input, opts()),
-    sessionBindImported: (input) => raw.sessionBindImported(input, opts()),
-    sessionForkCascade: (input) => raw.sessionForkCascade(input, opts()),
-    thoughtLevelList: (input = {}) => raw.thoughtLevelList(input, opts()),
-    thoughtLevelSet: (input) => raw.thoughtLevelSet(input, opts()),
-    permissionsList: () => raw.permissionsList({}, opts()),
-    permissionRemove: (input) => raw.permissionRemove(input, opts()),
-    authLogin: (input) => raw.authLogin(input, opts()),
-    authLogout: () => raw.authLogout({}, opts()),
-    sessionBindingGet: (input = {}) => raw.sessionBindingGet(input, opts()),
-    skipPermissionsSet: (input) => raw.skipPermissionsSet(input, opts()),
-    trafficList: (input = {}) => raw.trafficList(input, opts()),
-    trafficSubscribe: (input) => raw.trafficSubscribe(input, opts()),
-    trafficUnsubscribe: (input) => raw.trafficUnsubscribe(input, opts()),
-    trafficClear: (input = {}) => raw.trafficClear(input, opts()),
-    usageGet: (input = {}) => raw.usageGet(input, opts()),
-    pendingInteractionGet: (input) => raw.pendingInteractionGet(input, opts()),
-    on(name, handler) {
-      return raw.events.on(name, (event) => handler(event));
-    }
-  };
-}
-function canonicalizeDir(dir) {
-  const fallback = dir && dir.trim() ? dir.trim() : "/";
-  const resolved = path.resolve(fallback);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-function formatShortAge(ts) {
-  if (!ts)
-    return "";
-  const ms = Date.parse(ts);
-  if (!Number.isFinite(ms))
-    return "";
-  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (sec < 60)
-    return `${sec}s`;
-  if (sec < 3600)
-    return `${Math.floor(sec / 60)}m`;
-  if (sec < 86400)
-    return `${Math.floor(sec / 3600)}h`;
-  return `${Math.floor(sec / 86400)}d`;
-}
-function truncate(text, max) {
-  const s = String(text || "").replace(/\s+/g, " ").trim();
-  if (max < 2)
-    return s;
-  return s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
 }
 
 // src/ui/PendingActionSlot.tsx
@@ -1488,9 +2417,9 @@ function summarizePending(state) {
   return null;
 }
 function AgyPendingActionSlot(props) {
-  const context = usePlugin();
+  const context = usePlugin2();
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
-  const [pending, setPending] = createSignal(null);
+  const [pending, setPending] = createSignal2(null);
   const refresh = async (sid) => {
     if (!sid) {
       setPending(null);
@@ -1511,7 +2440,7 @@ function AgyPendingActionSlot(props) {
       }
     } catch {}
   };
-  createEffect(() => {
+  createEffect2(() => {
     const sid = props.sessionID;
     refresh(sid);
   });
@@ -1565,13 +2494,13 @@ function AgyPendingActionSlot(props) {
         setPending(null);
       }
     });
-    onCleanup(() => {
+    onCleanup2(() => {
       unsubPending();
       unsubCleared();
       unsubForm();
     });
   });
-  const bannerInfo = createMemo(() => {
+  const bannerInfo = createMemo2(() => {
     const fromAgy = summarizePending(pending());
     if (fromAgy)
       return fromAgy;
@@ -1591,36 +2520,36 @@ function AgyPendingActionSlot(props) {
     return null;
   });
   const openApprovalClick = createClickHandlers(() => props.onOpenApproval(props.sessionID));
-  return _$createComponent(Show, {
+  return _$createComponent2(Show2, {
     get when() {
       return bannerInfo();
     },
     children: (info) => (() => {
-      var _el$ = _$createElement("box"), _el$2 = _$createElement("text"), _el$3 = _$createElement("text");
-      _$insertNode(_el$, _el$2);
-      _$insertNode(_el$, _el$3);
-      _$setProp(_el$, "flexDirection", "row");
-      _$setProp(_el$, "justifyContent", "space-between");
-      _$setProp(_el$, "gap", 1);
-      _$setProp(_el$, "width", "100%");
-      _$setProp(_el$, "paddingLeft", 1);
-      _$setProp(_el$, "paddingRight", 1);
-      _$setProp(_el$, "border", true);
-      _$setProp(_el$2, "wrapMode", "none");
-      _$setProp(_el$2, "selectable", false);
-      _$insert(_el$2, () => truncate(`\u2691 agy waiting: ${info().headline}${info().risk ? ` [${info().risk}]` : ""}${info().detail ? ` \u2014 ${info().detail}` : ""}`, 92));
-      _$insertNode(_el$3, _$createTextNode(`[click or /agy-approve]`));
-      _$setProp(_el$3, "flexShrink", 0);
-      _$setProp(_el$3, "wrapMode", "none");
-      _$setProp(_el$3, "selectable", false);
-      _$effect((_p$) => {
+      var _el$ = _$createElement2("box"), _el$2 = _$createElement2("text"), _el$3 = _$createElement2("text");
+      _$insertNode2(_el$, _el$2);
+      _$insertNode2(_el$, _el$3);
+      _$setProp2(_el$, "flexDirection", "row");
+      _$setProp2(_el$, "justifyContent", "space-between");
+      _$setProp2(_el$, "gap", 1);
+      _$setProp2(_el$, "width", "100%");
+      _$setProp2(_el$, "paddingLeft", 1);
+      _$setProp2(_el$, "paddingRight", 1);
+      _$setProp2(_el$, "border", true);
+      _$setProp2(_el$2, "wrapMode", "none");
+      _$setProp2(_el$2, "selectable", false);
+      _$insert2(_el$2, () => truncate(`\u2691 agy waiting: ${info().headline}${info().risk ? ` [${info().risk}]` : ""}${info().detail ? ` \u2014 ${info().detail}` : ""}`, 92));
+      _$insertNode2(_el$3, _$createTextNode2(`[click or /agy-approve]`));
+      _$setProp2(_el$3, "flexShrink", 0);
+      _$setProp2(_el$3, "wrapMode", "none");
+      _$setProp2(_el$3, "selectable", false);
+      _$effect2((_p$) => {
         var _v$ = context.theme.text.feedback.warning.base, _v$2 = context.theme.background.feedback.warning.base, { onMouseDown: _v$3, onMouseUp: _v$4 } = openApprovalClick, _v$5 = context.theme.text.feedback.warning.base, _v$6 = context.theme.text.action.primary.base;
-        _v$ !== _p$.e && (_p$.e = _$setProp(_el$, "borderColor", _v$, _p$.e));
-        _v$2 !== _p$.t && (_p$.t = _$setProp(_el$, "backgroundColor", _v$2, _p$.t));
-        _v$3 !== _p$.a && (_p$.a = _$setProp(_el$, "onMouseDown", _v$3, _p$.a));
-        _v$4 !== _p$.o && (_p$.o = _$setProp(_el$, "onMouseUp", _v$4, _p$.o));
-        _v$5 !== _p$.i && (_p$.i = _$setProp(_el$2, "fg", _v$5, _p$.i));
-        _v$6 !== _p$.n && (_p$.n = _$setProp(_el$3, "fg", _v$6, _p$.n));
+        _v$ !== _p$.e && (_p$.e = _$setProp2(_el$, "borderColor", _v$, _p$.e));
+        _v$2 !== _p$.t && (_p$.t = _$setProp2(_el$, "backgroundColor", _v$2, _p$.t));
+        _v$3 !== _p$.a && (_p$.a = _$setProp2(_el$, "onMouseDown", _v$3, _p$.a));
+        _v$4 !== _p$.o && (_p$.o = _$setProp2(_el$, "onMouseUp", _v$4, _p$.o));
+        _v$5 !== _p$.i && (_p$.i = _$setProp2(_el$2, "fg", _v$5, _p$.i));
+        _v$6 !== _p$.n && (_p$.n = _$setProp2(_el$3, "fg", _v$6, _p$.n));
         return _p$;
       }, {
         e: undefined,
@@ -1636,16 +2565,16 @@ function AgyPendingActionSlot(props) {
 }
 
 // src/ui/StatusSlots.tsx
-import { memo as _$memo } from "@opentui/solid";
-import { createTextNode as _$createTextNode2 } from "@opentui/solid";
-import { createComponent as _$createComponent2 } from "@opentui/solid";
-import { effect as _$effect2 } from "@opentui/solid";
-import { insertNode as _$insertNode2 } from "@opentui/solid";
-import { insert as _$insert2 } from "@opentui/solid";
-import { setProp as _$setProp2 } from "@opentui/solid";
-import { createElement as _$createElement2 } from "@opentui/solid";
-import { usePlugin as usePlugin2 } from "@opencode/plugin/tui";
-import { For, Show as Show2, createEffect as createEffect2, createSignal as createSignal2, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
+import { memo as _$memo2 } from "@opentui/solid";
+import { createTextNode as _$createTextNode3 } from "@opentui/solid";
+import { createComponent as _$createComponent3 } from "@opentui/solid";
+import { effect as _$effect3 } from "@opentui/solid";
+import { insertNode as _$insertNode3 } from "@opentui/solid";
+import { insert as _$insert3 } from "@opentui/solid";
+import { setProp as _$setProp3 } from "@opentui/solid";
+import { createElement as _$createElement3 } from "@opentui/solid";
+import { usePlugin as usePlugin3 } from "@opencode/plugin/tui";
+import { For as For2, Show as Show3, createEffect as createEffect3, createSignal as createSignal3, onCleanup as onCleanup3, onMount as onMount2 } from "solid-js";
 
 // src/ui/usage-format.ts
 function shortenUsageGroupName(name) {
@@ -1747,11 +2676,11 @@ var USAGE_POLL_INTERVAL_MS = 120000;
 var USAGE_TICK_INTERVAL_MS = 30000;
 var USAGE_POST_TURN_DEBOUNCE_MS = 2500;
 var USAGE_POST_TURN_MIN_INTERVAL_MS = 30000;
-var [sharedStatus, setSharedStatus] = createSignal2(null);
-var [sharedUsage, setSharedUsage] = createSignal2(null);
-var [usageLoading, setUsageLoading] = createSignal2(false);
-var [usageError, setUsageError] = createSignal2(null);
-var [usageNowMs, setUsageNowMs] = createSignal2(Date.now());
+var [sharedStatus, setSharedStatus] = createSignal3(null);
+var [sharedUsage, setSharedUsage] = createSignal3(null);
+var [usageLoading, setUsageLoading] = createSignal3(false);
+var [usageError, setUsageError] = createSignal3(null);
+var [usageNowMs, setUsageNowMs] = createSignal3(Date.now());
 var activeSubscribers = 0;
 var pollTimer = null;
 var unsubscribeStatusEvent = null;
@@ -1928,9 +2857,9 @@ function subscribeSharedUsage(context) {
   };
 }
 function AgyPromptFooterSlot(props) {
-  const context = usePlugin2();
+  const context = usePlugin3();
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
-  const [binding, setBinding] = createSignal2(null);
+  const [binding, setBinding] = createSignal3(null);
   const isAgyModel = () => context.ui.model.current()?.providerID === "agy";
   const refreshBinding = async (sid) => {
     try {
@@ -1940,7 +2869,7 @@ function AgyPromptFooterSlot(props) {
       setBinding(st);
     } catch {}
   };
-  createEffect2(() => {
+  createEffect3(() => {
     const sid = props.sessionID;
     if (!isAgyModel())
       return;
@@ -1964,7 +2893,7 @@ function AgyPromptFooterSlot(props) {
         refreshBinding(sid);
       }
     });
-    onCleanup2(() => {
+    onCleanup3(() => {
       release();
       unsub();
     });
@@ -1984,22 +2913,22 @@ function AgyPromptFooterSlot(props) {
   };
   const fg = () => skipPermissions() ? context.theme.text.feedback.warning.base : context.theme.text.muted;
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
-  return _$createComponent2(Show2, {
+  return _$createComponent3(Show3, {
     get when() {
       return isAgyModel();
     },
     get children() {
-      var _el$ = _$createElement2("box"), _el$2 = _$createElement2("text");
-      _$insertNode2(_el$, _el$2);
-      _$setProp2(_el$, "flexShrink", 1);
-      _$setProp2(_el$2, "wrapMode", "none");
-      _$setProp2(_el$2, "selectable", false);
-      _$insert2(_el$2, () => ` \xB7 ${label()}`);
-      _$effect2((_p$) => {
+      var _el$ = _$createElement3("box"), _el$2 = _$createElement3("text");
+      _$insertNode3(_el$, _el$2);
+      _$setProp3(_el$, "flexShrink", 1);
+      _$setProp3(_el$2, "wrapMode", "none");
+      _$setProp3(_el$2, "selectable", false);
+      _$insert3(_el$2, () => ` \xB7 ${label()}`);
+      _$effect3((_p$) => {
         var { onMouseDown: _v$, onMouseUp: _v$2 } = trafficClick, _v$3 = fg();
-        _v$ !== _p$.e && (_p$.e = _$setProp2(_el$, "onMouseDown", _v$, _p$.e));
-        _v$2 !== _p$.t && (_p$.t = _$setProp2(_el$, "onMouseUp", _v$2, _p$.t));
-        _v$3 !== _p$.a && (_p$.a = _$setProp2(_el$2, "fg", _v$3, _p$.a));
+        _v$ !== _p$.e && (_p$.e = _$setProp3(_el$, "onMouseDown", _v$, _p$.e));
+        _v$2 !== _p$.t && (_p$.t = _$setProp3(_el$, "onMouseUp", _v$2, _p$.t));
+        _v$3 !== _p$.a && (_p$.a = _$setProp3(_el$2, "fg", _v$3, _p$.a));
         return _p$;
       }, {
         e: undefined,
@@ -2011,9 +2940,9 @@ function AgyPromptFooterSlot(props) {
   });
 }
 function AgySidebarSlot(props) {
-  const context = usePlugin2();
+  const context = usePlugin3();
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
-  const [binding, setBinding] = createSignal2(null);
+  const [binding, setBinding] = createSignal3(null);
   const refreshBinding = async (sid) => {
     try {
       const st = await rpc.sessionBindingGet(sid ? {
@@ -2041,13 +2970,13 @@ function AgySidebarSlot(props) {
         refreshBinding(sid);
       }
     });
-    onCleanup2(() => {
+    onCleanup3(() => {
       release();
       releaseUsage();
       unsubBound();
     });
   });
-  createEffect2(() => {
+  createEffect3(() => {
     const sid = props.sessionID;
     context.ui.model.current()?.providerID;
     refreshBinding(sid);
@@ -2141,6 +3070,7 @@ function AgySidebarSlot(props) {
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"));
   const effortClick = createClickHandlers(() => context.keymap.dispatch("agy.effort"));
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
+  const artifactClick = createClickHandlers(() => context.keymap.dispatch("agy.artifact"));
   const usageRefreshClick = createClickHandlers(() => void fetchSharedUsage(context, {
     force: true,
     notifyOnError: true
@@ -2162,30 +3092,30 @@ function AgySidebarSlot(props) {
     return `Usage \u21BB${tierSuffix}`;
   };
   return (() => {
-    var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text"), _el$14 = _$createElement2("box"), _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
-    _$insertNode2(_el$3, _el$4);
-    _$insertNode2(_el$3, _el$14);
-    _$setProp2(_el$3, "flexDirection", "column");
-    _$setProp2(_el$3, "paddingLeft", 1);
-    _$setProp2(_el$3, "paddingRight", 1);
-    _$setProp2(_el$3, "marginTop", 1);
-    _$insertNode2(_el$4, _el$5);
-    _$setProp2(_el$5, "selectable", false);
-    _$insert2(_el$5, label);
-    _$insert2(_el$3, _$createComponent2(Show2, {
+    var _el$3 = _$createElement3("box"), _el$4 = _$createElement3("box"), _el$5 = _$createElement3("text"), _el$20 = _$createElement3("box"), _el$21 = _$createElement3("box"), _el$22 = _$createElement3("text");
+    _$insertNode3(_el$3, _el$4);
+    _$insertNode3(_el$3, _el$20);
+    _$setProp3(_el$3, "flexDirection", "column");
+    _$setProp3(_el$3, "paddingLeft", 1);
+    _$setProp3(_el$3, "paddingRight", 1);
+    _$setProp3(_el$3, "marginTop", 1);
+    _$insertNode3(_el$4, _el$5);
+    _$setProp3(_el$5, "selectable", false);
+    _$insert3(_el$5, label);
+    _$insert3(_el$3, _$createComponent3(Show3, {
       get when() {
         return skipPermissions();
       },
       get children() {
-        var _el$6 = _$createElement2("box"), _el$7 = _$createElement2("text");
-        _$insertNode2(_el$6, _el$7);
-        _$insertNode2(_el$7, _$createTextNode2(`\u26A0 skip-perms (click to restore)`));
-        _$setProp2(_el$7, "selectable", false);
-        _$effect2((_p$) => {
+        var _el$6 = _$createElement3("box"), _el$7 = _$createElement3("text");
+        _$insertNode3(_el$6, _el$7);
+        _$insertNode3(_el$7, _$createTextNode3(`\u26A0 skip-perms (click to restore)`));
+        _$setProp3(_el$7, "selectable", false);
+        _$effect3((_p$) => {
           var { onMouseDown: _v$4, onMouseUp: _v$5 } = restoreClick, _v$6 = context.theme.text.feedback.warning.base;
-          _v$4 !== _p$.e && (_p$.e = _$setProp2(_el$6, "onMouseDown", _v$4, _p$.e));
-          _v$5 !== _p$.t && (_p$.t = _$setProp2(_el$6, "onMouseUp", _v$5, _p$.t));
-          _v$6 !== _p$.a && (_p$.a = _$setProp2(_el$7, "fg", _v$6, _p$.a));
+          _v$4 !== _p$.e && (_p$.e = _$setProp3(_el$6, "onMouseDown", _v$4, _p$.e));
+          _v$5 !== _p$.t && (_p$.t = _$setProp3(_el$6, "onMouseUp", _v$5, _p$.t));
+          _v$6 !== _p$.a && (_p$.a = _$setProp3(_el$7, "fg", _v$6, _p$.a));
           return _p$;
         }, {
           e: undefined,
@@ -2194,64 +3124,64 @@ function AgySidebarSlot(props) {
         });
         return _el$6;
       }
-    }), _el$14);
-    _$insert2(_el$3, _$createComponent2(Show2, {
+    }), _el$20);
+    _$insert3(_el$3, _$createComponent3(Show3, {
       get when() {
         return isAgyActive();
       },
       get fallback() {
         return (() => {
-          var _el$17 = _$createElement2("box"), _el$18 = _$createElement2("text");
-          _$insertNode2(_el$17, _el$18);
-          _$insertNode2(_el$18, _$createTextNode2(`/agy to attach`));
-          _$setProp2(_el$18, "selectable", false);
-          _$effect2((_p$) => {
-            var { onMouseDown: _v$20, onMouseUp: _v$21 } = attachClick, _v$22 = context.theme.text.faint;
-            _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$17, "onMouseDown", _v$20, _p$.e));
-            _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$17, "onMouseUp", _v$21, _p$.t));
-            _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$18, "fg", _v$22, _p$.a));
+          var _el$23 = _$createElement3("box"), _el$24 = _$createElement3("text");
+          _$insertNode3(_el$23, _el$24);
+          _$insertNode3(_el$24, _$createTextNode3(`/agy to attach`));
+          _$setProp3(_el$24, "selectable", false);
+          _$effect3((_p$) => {
+            var { onMouseDown: _v$23, onMouseUp: _v$24 } = attachClick, _v$25 = context.theme.text.faint;
+            _v$23 !== _p$.e && (_p$.e = _$setProp3(_el$23, "onMouseDown", _v$23, _p$.e));
+            _v$24 !== _p$.t && (_p$.t = _$setProp3(_el$23, "onMouseUp", _v$24, _p$.t));
+            _v$25 !== _p$.a && (_p$.a = _$setProp3(_el$24, "fg", _v$25, _p$.a));
             return _p$;
           }, {
             e: undefined,
             t: undefined,
             a: undefined
           });
-          return _el$17;
+          return _el$23;
         })();
       },
       get children() {
-        return [_$createComponent2(Show2, {
+        return [_$createComponent3(Show3, {
           get when() {
             return binding()?.cascadeId;
           },
           children: (cid) => (() => {
-            var _el$20 = _$createElement2("box"), _el$21 = _$createElement2("text");
-            _$insertNode2(_el$20, _el$21);
-            _$setProp2(_el$21, "selectable", false);
-            _$insert2(_el$21, () => `session ${cid().slice(0, 8)} (click to copy)`);
-            _$effect2((_p$) => {
-              var { onMouseDown: _v$23, onMouseUp: _v$24 } = copyClick, _v$25 = context.theme.text.muted;
-              _v$23 !== _p$.e && (_p$.e = _$setProp2(_el$20, "onMouseDown", _v$23, _p$.e));
-              _v$24 !== _p$.t && (_p$.t = _$setProp2(_el$20, "onMouseUp", _v$24, _p$.t));
-              _v$25 !== _p$.a && (_p$.a = _$setProp2(_el$21, "fg", _v$25, _p$.a));
+            var _el$26 = _$createElement3("box"), _el$27 = _$createElement3("text");
+            _$insertNode3(_el$26, _el$27);
+            _$setProp3(_el$27, "selectable", false);
+            _$insert3(_el$27, () => `session ${cid().slice(0, 8)} (click to copy)`);
+            _$effect3((_p$) => {
+              var { onMouseDown: _v$26, onMouseUp: _v$27 } = copyClick, _v$28 = context.theme.text.muted;
+              _v$26 !== _p$.e && (_p$.e = _$setProp3(_el$26, "onMouseDown", _v$26, _p$.e));
+              _v$27 !== _p$.t && (_p$.t = _$setProp3(_el$26, "onMouseUp", _v$27, _p$.t));
+              _v$28 !== _p$.a && (_p$.a = _$setProp3(_el$27, "fg", _v$28, _p$.a));
               return _p$;
             }, {
               e: undefined,
               t: undefined,
               a: undefined
             });
-            return _el$20;
+            return _el$26;
           })()
         }), (() => {
-          var _el$9 = _$createElement2("box"), _el$0 = _$createElement2("text");
-          _$insertNode2(_el$9, _el$0);
-          _$setProp2(_el$0, "selectable", false);
-          _$insert2(_el$0, () => `mode: ${activeMode()} (/agy-mode)`);
-          _$effect2((_p$) => {
+          var _el$9 = _$createElement3("box"), _el$0 = _$createElement3("text");
+          _$insertNode3(_el$9, _el$0);
+          _$setProp3(_el$0, "selectable", false);
+          _$insert3(_el$0, () => `mode: ${activeMode()} (/agy-mode)`);
+          _$effect3((_p$) => {
             var { onMouseDown: _v$7, onMouseUp: _v$8 } = modeClick, _v$9 = activeMode() === "plan" ? context.theme.text.feedback.info.base : context.theme.text.faint;
-            _v$7 !== _p$.e && (_p$.e = _$setProp2(_el$9, "onMouseDown", _v$7, _p$.e));
-            _v$8 !== _p$.t && (_p$.t = _$setProp2(_el$9, "onMouseUp", _v$8, _p$.t));
-            _v$9 !== _p$.a && (_p$.a = _$setProp2(_el$0, "fg", _v$9, _p$.a));
+            _v$7 !== _p$.e && (_p$.e = _$setProp3(_el$9, "onMouseDown", _v$7, _p$.e));
+            _v$8 !== _p$.t && (_p$.t = _$setProp3(_el$9, "onMouseUp", _v$8, _p$.t));
+            _v$9 !== _p$.a && (_p$.a = _$setProp3(_el$0, "fg", _v$9, _p$.a));
             return _p$;
           }, {
             e: undefined,
@@ -2260,15 +3190,15 @@ function AgySidebarSlot(props) {
           });
           return _el$9;
         })(), (() => {
-          var _el$1 = _$createElement2("box"), _el$10 = _$createElement2("text");
-          _$insertNode2(_el$1, _el$10);
-          _$setProp2(_el$10, "selectable", false);
-          _$insert2(_el$10, () => `effort: ${binding()?.thoughtLevel || "default"} (/agy-effort)`);
-          _$effect2((_p$) => {
+          var _el$1 = _$createElement3("box"), _el$10 = _$createElement3("text");
+          _$insertNode3(_el$1, _el$10);
+          _$setProp3(_el$10, "selectable", false);
+          _$insert3(_el$10, () => `effort: ${binding()?.thoughtLevel || "default"} (/agy-effort)`);
+          _$effect3((_p$) => {
             var { onMouseDown: _v$0, onMouseUp: _v$1 } = effortClick, _v$10 = context.theme.text.faint;
-            _v$0 !== _p$.e && (_p$.e = _$setProp2(_el$1, "onMouseDown", _v$0, _p$.e));
-            _v$1 !== _p$.t && (_p$.t = _$setProp2(_el$1, "onMouseUp", _v$1, _p$.t));
-            _v$10 !== _p$.a && (_p$.a = _$setProp2(_el$10, "fg", _v$10, _p$.a));
+            _v$0 !== _p$.e && (_p$.e = _$setProp3(_el$1, "onMouseDown", _v$0, _p$.e));
+            _v$1 !== _p$.t && (_p$.t = _$setProp3(_el$1, "onMouseUp", _v$1, _p$.t));
+            _v$10 !== _p$.a && (_p$.a = _$setProp3(_el$10, "fg", _v$10, _p$.a));
             return _p$;
           }, {
             e: undefined,
@@ -2277,15 +3207,49 @@ function AgySidebarSlot(props) {
           });
           return _el$1;
         })(), (() => {
-          var _el$11 = _$createElement2("box"), _el$12 = _$createElement2("text");
-          _$insertNode2(_el$11, _el$12);
-          _$insertNode2(_el$12, _$createTextNode2(`open /agy-traffic`));
-          _$setProp2(_el$12, "selectable", false);
-          _$effect2((_p$) => {
-            var { onMouseDown: _v$11, onMouseUp: _v$12 } = trafficClick, _v$13 = context.theme.text.faint;
-            _v$11 !== _p$.e && (_p$.e = _$setProp2(_el$11, "onMouseDown", _v$11, _p$.e));
-            _v$12 !== _p$.t && (_p$.t = _$setProp2(_el$11, "onMouseUp", _v$12, _p$.t));
-            _v$13 !== _p$.a && (_p$.a = _$setProp2(_el$12, "fg", _v$13, _p$.a));
+          var _el$11 = _$createElement3("box"), _el$12 = _$createElement3("box"), _el$13 = _$createElement3("text");
+          _$insertNode3(_el$11, _el$12);
+          _$setProp3(_el$11, "flexDirection", "row");
+          _$setProp3(_el$11, "gap", 1);
+          _$insertNode3(_el$12, _el$13);
+          _$insertNode3(_el$13, _$createTextNode3(`/agy-traffic`));
+          _$setProp3(_el$13, "selectable", false);
+          _$insert3(_el$11, _$createComponent3(Show3, {
+            get when() {
+              return binding()?.cascadeId;
+            },
+            get children() {
+              return [(() => {
+                var _el$15 = _$createElement3("text");
+                _$insertNode3(_el$15, _$createTextNode3(`\xB7`));
+                _$setProp3(_el$15, "selectable", false);
+                _$effect3((_$p) => _$setProp3(_el$15, "fg", context.theme.text.faint, _$p));
+                return _el$15;
+              })(), (() => {
+                var _el$17 = _$createElement3("box"), _el$18 = _$createElement3("text");
+                _$insertNode3(_el$17, _el$18);
+                _$insertNode3(_el$18, _$createTextNode3(`/artifact`));
+                _$setProp3(_el$18, "selectable", false);
+                _$effect3((_p$) => {
+                  var { onMouseDown: _v$11, onMouseUp: _v$12 } = artifactClick, _v$13 = context.theme.text.faint;
+                  _v$11 !== _p$.e && (_p$.e = _$setProp3(_el$17, "onMouseDown", _v$11, _p$.e));
+                  _v$12 !== _p$.t && (_p$.t = _$setProp3(_el$17, "onMouseUp", _v$12, _p$.t));
+                  _v$13 !== _p$.a && (_p$.a = _$setProp3(_el$18, "fg", _v$13, _p$.a));
+                  return _p$;
+                }, {
+                  e: undefined,
+                  t: undefined,
+                  a: undefined
+                });
+                return _el$17;
+              })()];
+            }
+          }), null);
+          _$effect3((_p$) => {
+            var { onMouseDown: _v$14, onMouseUp: _v$15 } = trafficClick, _v$16 = context.theme.text.faint;
+            _v$14 !== _p$.e && (_p$.e = _$setProp3(_el$12, "onMouseDown", _v$14, _p$.e));
+            _v$15 !== _p$.t && (_p$.t = _$setProp3(_el$12, "onMouseUp", _v$15, _p$.t));
+            _v$16 !== _p$.a && (_p$.a = _$setProp3(_el$13, "fg", _v$16, _p$.a));
             return _p$;
           }, {
             e: undefined,
@@ -2295,139 +3259,139 @@ function AgySidebarSlot(props) {
           return _el$11;
         })()];
       }
-    }), _el$14);
-    _$insertNode2(_el$14, _el$15);
-    _$setProp2(_el$14, "flexDirection", "column");
-    _$setProp2(_el$14, "marginTop", 1);
-    _$insertNode2(_el$15, _el$16);
-    _$setProp2(_el$16, "wrapMode", "none");
-    _$setProp2(_el$16, "selectable", false);
-    _$insert2(_el$16, usageHeaderLabel);
-    _$insert2(_el$14, _$createComponent2(Show2, {
+    }), _el$20);
+    _$insertNode3(_el$20, _el$21);
+    _$setProp3(_el$20, "flexDirection", "column");
+    _$setProp3(_el$20, "marginTop", 1);
+    _$insertNode3(_el$21, _el$22);
+    _$setProp3(_el$22, "wrapMode", "none");
+    _$setProp3(_el$22, "selectable", false);
+    _$insert3(_el$22, usageHeaderLabel);
+    _$insert3(_el$20, _$createComponent3(Show3, {
       get when() {
         return sharedUsage();
       },
       get fallback() {
-        return _$createComponent2(Show2, {
+        return _$createComponent3(Show3, {
           get when() {
             return usageError();
           },
           get fallback() {
             return (() => {
-              var _el$25 = _$createElement2("text");
-              _$setProp2(_el$25, "wrapMode", "none");
-              _$setProp2(_el$25, "selectable", false);
-              _$insert2(_el$25, () => usageLoading() ? "  fetching quota\u2026" : "  no quota data");
-              _$effect2((_$p) => _$setProp2(_el$25, "fg", context.theme.text.faint, _$p));
-              return _el$25;
+              var _el$31 = _$createElement3("text");
+              _$setProp3(_el$31, "wrapMode", "none");
+              _$setProp3(_el$31, "selectable", false);
+              _$insert3(_el$31, () => usageLoading() ? "  fetching quota\u2026" : "  no quota data");
+              _$effect3((_$p) => _$setProp3(_el$31, "fg", context.theme.text.faint, _$p));
+              return _el$31;
             })();
           },
           get children() {
-            var _el$22 = _$createElement2("box"), _el$23 = _$createElement2("text");
-            _$insertNode2(_el$22, _el$23);
-            _$insertNode2(_el$23, _$createTextNode2(`  unavailable (click to retry)`));
-            _$setProp2(_el$23, "wrapMode", "none");
-            _$setProp2(_el$23, "selectable", false);
-            _$effect2((_p$) => {
-              var { onMouseDown: _v$26, onMouseUp: _v$27 } = usageRefreshClick, _v$28 = context.theme.text.faint;
-              _v$26 !== _p$.e && (_p$.e = _$setProp2(_el$22, "onMouseDown", _v$26, _p$.e));
-              _v$27 !== _p$.t && (_p$.t = _$setProp2(_el$22, "onMouseUp", _v$27, _p$.t));
-              _v$28 !== _p$.a && (_p$.a = _$setProp2(_el$23, "fg", _v$28, _p$.a));
+            var _el$28 = _$createElement3("box"), _el$29 = _$createElement3("text");
+            _$insertNode3(_el$28, _el$29);
+            _$insertNode3(_el$29, _$createTextNode3(`  unavailable (click to retry)`));
+            _$setProp3(_el$29, "wrapMode", "none");
+            _$setProp3(_el$29, "selectable", false);
+            _$effect3((_p$) => {
+              var { onMouseDown: _v$29, onMouseUp: _v$30 } = usageRefreshClick, _v$31 = context.theme.text.faint;
+              _v$29 !== _p$.e && (_p$.e = _$setProp3(_el$28, "onMouseDown", _v$29, _p$.e));
+              _v$30 !== _p$.t && (_p$.t = _$setProp3(_el$28, "onMouseUp", _v$30, _p$.t));
+              _v$31 !== _p$.a && (_p$.a = _$setProp3(_el$29, "fg", _v$31, _p$.a));
               return _p$;
             }, {
               e: undefined,
               t: undefined,
               a: undefined
             });
-            return _el$22;
+            return _el$28;
           }
         });
       },
-      children: (usage) => _$createComponent2(Show2, {
+      children: (usage) => _$createComponent3(Show3, {
         get when() {
           return usage().groups.length > 0;
         },
         get fallback() {
           return (() => {
-            var _el$26 = _$createElement2("text");
-            _$insertNode2(_el$26, _$createTextNode2(`  no quota limits reported`));
-            _$setProp2(_el$26, "wrapMode", "none");
-            _$setProp2(_el$26, "selectable", false);
-            _$effect2((_$p) => _$setProp2(_el$26, "fg", context.theme.text.faint, _$p));
-            return _el$26;
+            var _el$32 = _$createElement3("text");
+            _$insertNode3(_el$32, _$createTextNode3(`  no quota limits reported`));
+            _$setProp3(_el$32, "wrapMode", "none");
+            _$setProp3(_el$32, "selectable", false);
+            _$effect3((_$p) => _$setProp3(_el$32, "fg", context.theme.text.faint, _$p));
+            return _el$32;
           })();
         },
         get children() {
-          return _$createComponent2(For, {
+          return _$createComponent3(For2, {
             get each() {
               return usage().groups;
             },
             children: (group) => (() => {
-              var _el$28 = _$createElement2("box"), _el$29 = _$createElement2("text");
-              _$insertNode2(_el$28, _el$29);
-              _$setProp2(_el$28, "flexDirection", "column");
-              _$setProp2(_el$29, "wrapMode", "none");
-              _$setProp2(_el$29, "selectable", false);
-              _$insert2(_el$29, () => shortenUsageGroupName(group.name));
-              _$insert2(_el$28, _$createComponent2(For, {
+              var _el$34 = _$createElement3("box"), _el$35 = _$createElement3("text");
+              _$insertNode3(_el$34, _el$35);
+              _$setProp3(_el$34, "flexDirection", "column");
+              _$setProp3(_el$35, "wrapMode", "none");
+              _$setProp3(_el$35, "selectable", false);
+              _$insert3(_el$35, () => shortenUsageGroupName(group.name));
+              _$insert3(_el$34, _$createComponent3(For2, {
                 get each() {
                   return orderUsageBuckets(group.buckets);
                 },
                 children: (bucket) => {
                   const row = () => formatUsageBucketRow(bucket, usageNowMs());
                   return (() => {
-                    var _el$30 = _$createElement2("box"), _el$31 = _$createElement2("text"), _el$32 = _$createElement2("text");
-                    _$insertNode2(_el$30, _el$31);
-                    _$insertNode2(_el$30, _el$32);
-                    _$setProp2(_el$30, "flexDirection", "row");
-                    _$setProp2(_el$30, "gap", 1);
-                    _$setProp2(_el$31, "wrapMode", "none");
-                    _$setProp2(_el$31, "selectable", false);
-                    _$insert2(_el$31, () => `  ${row().windowLabel}`);
-                    _$setProp2(_el$32, "wrapMode", "none");
-                    _$setProp2(_el$32, "selectable", false);
-                    _$insert2(_el$32, () => `${row().bar} ${row().pctText}`);
-                    _$insert2(_el$30, _$createComponent2(Show2, {
+                    var _el$36 = _$createElement3("box"), _el$37 = _$createElement3("text"), _el$38 = _$createElement3("text");
+                    _$insertNode3(_el$36, _el$37);
+                    _$insertNode3(_el$36, _el$38);
+                    _$setProp3(_el$36, "flexDirection", "row");
+                    _$setProp3(_el$36, "gap", 1);
+                    _$setProp3(_el$37, "wrapMode", "none");
+                    _$setProp3(_el$37, "selectable", false);
+                    _$insert3(_el$37, () => `  ${row().windowLabel}`);
+                    _$setProp3(_el$38, "wrapMode", "none");
+                    _$setProp3(_el$38, "selectable", false);
+                    _$insert3(_el$38, () => `${row().bar} ${row().pctText}`);
+                    _$insert3(_el$36, _$createComponent3(Show3, {
                       get when() {
                         return row().resetText;
                       },
                       children: (reset) => (() => {
-                        var _el$33 = _$createElement2("text");
-                        _$setProp2(_el$33, "wrapMode", "none");
-                        _$setProp2(_el$33, "selectable", false);
-                        _$insert2(_el$33, reset);
-                        _$effect2((_$p) => _$setProp2(_el$33, "fg", context.theme.text.faint, _$p));
-                        return _el$33;
+                        var _el$39 = _$createElement3("text");
+                        _$setProp3(_el$39, "wrapMode", "none");
+                        _$setProp3(_el$39, "selectable", false);
+                        _$insert3(_el$39, reset);
+                        _$effect3((_$p) => _$setProp3(_el$39, "fg", context.theme.text.faint, _$p));
+                        return _el$39;
                       })()
                     }), null);
-                    _$effect2((_p$) => {
-                      var _v$29 = context.theme.text.faint, _v$30 = usageHealthColor(row().health);
-                      _v$29 !== _p$.e && (_p$.e = _$setProp2(_el$31, "fg", _v$29, _p$.e));
-                      _v$30 !== _p$.t && (_p$.t = _$setProp2(_el$32, "fg", _v$30, _p$.t));
+                    _$effect3((_p$) => {
+                      var _v$32 = context.theme.text.faint, _v$33 = usageHealthColor(row().health);
+                      _v$32 !== _p$.e && (_p$.e = _$setProp3(_el$37, "fg", _v$32, _p$.e));
+                      _v$33 !== _p$.t && (_p$.t = _$setProp3(_el$38, "fg", _v$33, _p$.t));
                       return _p$;
                     }, {
                       e: undefined,
                       t: undefined
                     });
-                    return _el$30;
+                    return _el$36;
                   })();
                 }
               }), null);
-              _$effect2((_$p) => _$setProp2(_el$29, "fg", context.theme.text.muted, _$p));
-              return _el$28;
+              _$effect3((_$p) => _$setProp3(_el$35, "fg", context.theme.text.muted, _$p));
+              return _el$34;
             })()
           });
         }
       })
     }), null);
-    _$effect2((_p$) => {
-      var { onMouseDown: _v$14, onMouseUp: _v$15 } = openClick, _v$16 = stateColor(), { onMouseDown: _v$17, onMouseUp: _v$18 } = usageRefreshClick, _v$19 = context.theme.text.muted;
-      _v$14 !== _p$.e && (_p$.e = _$setProp2(_el$4, "onMouseDown", _v$14, _p$.e));
-      _v$15 !== _p$.t && (_p$.t = _$setProp2(_el$4, "onMouseUp", _v$15, _p$.t));
-      _v$16 !== _p$.a && (_p$.a = _$setProp2(_el$5, "fg", _v$16, _p$.a));
-      _v$17 !== _p$.o && (_p$.o = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.o));
-      _v$18 !== _p$.i && (_p$.i = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.i));
-      _v$19 !== _p$.n && (_p$.n = _$setProp2(_el$16, "fg", _v$19, _p$.n));
+    _$effect3((_p$) => {
+      var { onMouseDown: _v$17, onMouseUp: _v$18 } = openClick, _v$19 = stateColor(), { onMouseDown: _v$20, onMouseUp: _v$21 } = usageRefreshClick, _v$22 = context.theme.text.muted;
+      _v$17 !== _p$.e && (_p$.e = _$setProp3(_el$4, "onMouseDown", _v$17, _p$.e));
+      _v$18 !== _p$.t && (_p$.t = _$setProp3(_el$4, "onMouseUp", _v$18, _p$.t));
+      _v$19 !== _p$.a && (_p$.a = _$setProp3(_el$5, "fg", _v$19, _p$.a));
+      _v$20 !== _p$.o && (_p$.o = _$setProp3(_el$21, "onMouseDown", _v$20, _p$.o));
+      _v$21 !== _p$.i && (_p$.i = _$setProp3(_el$21, "onMouseUp", _v$21, _p$.i));
+      _v$22 !== _p$.n && (_p$.n = _$setProp3(_el$22, "fg", _v$22, _p$.n));
       return _p$;
     }, {
       e: undefined,
@@ -2441,10 +3405,10 @@ function AgySidebarSlot(props) {
   })();
 }
 function AgyHomeFooterSlot() {
-  const context = usePlugin2();
+  const context = usePlugin3();
   onMount2(() => {
     const release = subscribeSharedGatewayStatus(context);
-    onCleanup2(release);
+    onCleanup3(release);
   });
   const summaryText = () => {
     const st = sharedStatus();
@@ -2475,48 +3439,48 @@ function AgyHomeFooterSlot() {
     return context.theme.text.muted;
   };
   const openClick = createClickHandlers(() => context.keymap.dispatch("agy.open"));
-  return _$createComponent2(Show2, {
+  return _$createComponent3(Show3, {
     get when() {
       return summaryText();
     },
     get children() {
-      var _el$34 = _$createElement2("box"), _el$35 = _$createElement2("text");
-      _$insertNode2(_el$34, _el$35);
-      _$setProp2(_el$34, "flexShrink", 0);
-      _$setProp2(_el$35, "wrapMode", "none");
-      _$setProp2(_el$35, "selectable", false);
-      _$insert2(_el$35, () => ` \xB7 ${summaryText()}`);
-      _$effect2((_p$) => {
-        var { onMouseDown: _v$31, onMouseUp: _v$32 } = openClick, _v$33 = fg();
-        _v$31 !== _p$.e && (_p$.e = _$setProp2(_el$34, "onMouseDown", _v$31, _p$.e));
-        _v$32 !== _p$.t && (_p$.t = _$setProp2(_el$34, "onMouseUp", _v$32, _p$.t));
-        _v$33 !== _p$.a && (_p$.a = _$setProp2(_el$35, "fg", _v$33, _p$.a));
+      var _el$40 = _$createElement3("box"), _el$41 = _$createElement3("text");
+      _$insertNode3(_el$40, _el$41);
+      _$setProp3(_el$40, "flexShrink", 0);
+      _$setProp3(_el$41, "wrapMode", "none");
+      _$setProp3(_el$41, "selectable", false);
+      _$insert3(_el$41, () => ` \xB7 ${summaryText()}`);
+      _$effect3((_p$) => {
+        var { onMouseDown: _v$34, onMouseUp: _v$35 } = openClick, _v$36 = fg();
+        _v$34 !== _p$.e && (_p$.e = _$setProp3(_el$40, "onMouseDown", _v$34, _p$.e));
+        _v$35 !== _p$.t && (_p$.t = _$setProp3(_el$40, "onMouseUp", _v$35, _p$.t));
+        _v$36 !== _p$.a && (_p$.a = _$setProp3(_el$41, "fg", _v$36, _p$.a));
         return _p$;
       }, {
         e: undefined,
         t: undefined,
         a: undefined
       });
-      return _el$34;
+      return _el$40;
     }
   });
 }
 
 // src/ui/TrafficPane.tsx
-import { use as _$use } from "@opentui/solid";
-import { createComponent as _$createComponent3 } from "@opentui/solid";
-import { effect as _$effect3 } from "@opentui/solid";
-import { createTextNode as _$createTextNode3 } from "@opentui/solid";
-import { insertNode as _$insertNode3 } from "@opentui/solid";
-import { memo as _$memo2 } from "@opentui/solid";
-import { insert as _$insert3 } from "@opentui/solid";
-import { setProp as _$setProp3 } from "@opentui/solid";
-import { createElement as _$createElement3 } from "@opentui/solid";
-import { usePlugin as usePlugin3 } from "@opencode/plugin/tui";
-import { For as For2, Show as Show3, createEffect as createEffect3, createMemo as createMemo2, createSignal as createSignal3, onCleanup as onCleanup3, onMount as onMount3 } from "solid-js";
+import { use as _$use2 } from "@opentui/solid";
+import { createComponent as _$createComponent4 } from "@opentui/solid";
+import { effect as _$effect4 } from "@opentui/solid";
+import { createTextNode as _$createTextNode4 } from "@opentui/solid";
+import { insertNode as _$insertNode4 } from "@opentui/solid";
+import { memo as _$memo3 } from "@opentui/solid";
+import { insert as _$insert4 } from "@opentui/solid";
+import { setProp as _$setProp4 } from "@opentui/solid";
+import { createElement as _$createElement4 } from "@opentui/solid";
+import { usePlugin as usePlugin4 } from "@opencode/plugin/tui";
+import { For as For3, Show as Show4, createEffect as createEffect4, createMemo as createMemo3, createSignal as createSignal4, onCleanup as onCleanup4, onMount as onMount3 } from "solid-js";
 var SUBSCRIBE_HEARTBEAT_MS = 25000;
 var MAX_CLIENT_ENTRIES = 300;
-var WIDE_PANEL_BREAKPOINT = 100;
+var WIDE_PANEL_BREAKPOINT2 = 100;
 function formatClock(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime()))
@@ -2526,7 +3490,7 @@ function formatClock(iso) {
   const ss = String(d.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
 }
-function formatBytes(bytes) {
+function formatBytes2(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0)
     return "0B";
   if (bytes >= 1048576)
@@ -2560,29 +3524,29 @@ function formatRawPayload(payload, pretty) {
   }
 }
 function TrafficPane(props) {
-  const context = usePlugin3();
+  const context = usePlugin4();
   const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
   const clientId = `agy-traffic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const [scope, setScope] = createSignal3("session");
-  const [layer, setLayer] = createSignal3("all");
-  const [includeNoise, setIncludeNoise] = createSignal3(false);
-  const [prettyJson, setPrettyJson] = createSignal3(true);
-  const [showHeaders, setShowHeaders] = createSignal3(false);
-  const [autoFollow, setAutoFollow] = createSignal3(true);
-  const [subFocus, setSubFocus] = createSignal3("list");
-  const [entries, setEntries] = createSignal3([]);
-  const [boundCascadeId, setBoundCascadeId] = createSignal3("");
-  const [totalBuffered, setTotalBuffered] = createSignal3(0);
-  const [selectedSeq, setSelectedSeq] = createSignal3(null);
-  const [loading, setLoading] = createSignal3(false);
-  const [error, setError] = createSignal3("");
+  const [scope, setScope] = createSignal4("session");
+  const [layer, setLayer] = createSignal4("all");
+  const [includeNoise, setIncludeNoise] = createSignal4(false);
+  const [prettyJson, setPrettyJson] = createSignal4(true);
+  const [showHeaders, setShowHeaders] = createSignal4(false);
+  const [autoFollow, setAutoFollow] = createSignal4(true);
+  const [subFocus, setSubFocus] = createSignal4("list");
+  const [entries, setEntries] = createSignal4([]);
+  const [boundCascadeId, setBoundCascadeId] = createSignal4("");
+  const [totalBuffered, setTotalBuffered] = createSignal4(0);
+  const [selectedSeq, setSelectedSeq] = createSignal4(null);
+  const [loading, setLoading] = createSignal4(false);
+  const [error, setError] = createSignal4("");
   let listScrollRef;
   let rawScrollRef;
   let lastAppliedPresetVersion = -1;
   let loadSeq = 0;
-  const isWide = () => props.panel.width >= WIDE_PANEL_BREAKPOINT;
+  const isWide = () => props.panel.width >= WIDE_PANEL_BREAKPOINT2;
   const listWidth = () => isWide() ? Math.min(60, Math.max(40, Math.floor(props.panel.width * 0.42))) : props.panel.width;
-  const selectedEntry = createMemo2(() => {
+  const selectedEntry = createMemo3(() => {
     const list = entries();
     if (list.length === 0)
       return;
@@ -2594,14 +3558,14 @@ function TrafficPane(props) {
     }
     return list[list.length - 1];
   });
-  const selectedIndex = createMemo2(() => {
+  const selectedIndex = createMemo3(() => {
     const list = entries();
     const current = selectedEntry();
     if (!current)
       return -1;
     return list.findIndex((e) => e.seq === current.seq);
   });
-  const formattedPayload = createMemo2(() => {
+  const formattedPayload = createMemo3(() => {
     const cur = selectedEntry();
     if (!cur)
       return "";
@@ -2688,7 +3652,7 @@ function TrafficPane(props) {
         setLoading(false);
     }
   };
-  createEffect3(() => {
+  createEffect4(() => {
     const p = props.preset();
     if (p.version === lastAppliedPresetVersion)
       return;
@@ -2700,7 +3664,7 @@ function TrafficPane(props) {
     if (typeof p.includeNoise === "boolean")
       setIncludeNoise(p.includeNoise);
   });
-  createEffect3(() => {
+  createEffect4(() => {
     props.panel.sessionID;
     scope();
     layer();
@@ -2761,7 +3725,7 @@ function TrafficPane(props) {
     const ok = await copyToClipboard(text);
     context.ui.toast.show({
       title: "Antigravity traffic",
-      message: ok ? `Copied #${cur.seq} raw payload (${formatBytes(cur.bytes)})` : "Clipboard copy failed",
+      message: ok ? `Copied #${cur.seq} raw payload (${formatBytes2(cur.bytes)})` : "Clipboard copy failed",
       variant: ok ? "success" : "warning",
       duration: 2200
     });
@@ -2834,7 +3798,7 @@ function TrafficPane(props) {
           loadEntries();
       }
     });
-    onCleanup3(() => {
+    onCleanup4(() => {
       clearInterval(hb);
       unsubEntry();
       unsubCleared();
@@ -2996,7 +3960,7 @@ function TrafficPane(props) {
       parts.push(`${cur.status}`);
     if (typeof cur.durationMs === "number")
       parts.push(`${cur.durationMs}ms`);
-    parts.push(formatBytes(cur.bytes));
+    parts.push(formatBytes2(cur.bytes));
     if (cur.truncated)
       parts.push("TRUNCATED");
     return parts.join(" \xB7 ");
@@ -3014,127 +3978,127 @@ function TrafficPane(props) {
       parts.push("noise");
     return parts.join(" \xB7 ");
   };
-  const headerEntries = createMemo2(() => {
+  const headerEntries = createMemo3(() => {
     const cur = selectedEntry();
     if (!cur?.headers)
       return [];
     return Object.entries(cur.headers);
   });
   return (() => {
-    var _el$ = _$createElement3("box"), _el$2 = _$createElement3("box"), _el$3 = _$createElement3("box"), _el$4 = _$createElement3("text"), _el$5 = _$createElement3("box"), _el$6 = _$createElement3("text"), _el$7 = _$createElement3("text"), _el$8 = _$createElement3("text"), _el$0 = _$createElement3("box"), _el$1 = _$createElement3("box"), _el$10 = _$createElement3("text"), _el$11 = _$createElement3("text"), _el$12 = _$createElement3("text"), _el$13 = _$createElement3("box"), _el$14 = _$createElement3("text"), _el$15 = _$createElement3("text"), _el$17 = _$createElement3("box"), _el$18 = _$createElement3("box"), _el$22 = _$createElement3("box"), _el$23 = _$createElement3("box"), _el$24 = _$createElement3("text");
-    _$insertNode3(_el$, _el$2);
-    _$insertNode3(_el$, _el$17);
-    _$insertNode3(_el$, _el$23);
-    _$setProp3(_el$, "flexDirection", "column");
-    _$setProp3(_el$, "width", "100%");
-    _$setProp3(_el$, "height", "100%");
-    _$setProp3(_el$, "onMouseDown", () => props.panel.focus());
-    _$insertNode3(_el$2, _el$3);
-    _$insertNode3(_el$2, _el$0);
-    _$setProp3(_el$2, "flexDirection", "column");
-    _$setProp3(_el$2, "flexShrink", 0);
-    _$setProp3(_el$2, "width", "100%");
-    _$setProp3(_el$2, "paddingLeft", 1);
-    _$setProp3(_el$2, "paddingRight", 1);
-    _$setProp3(_el$2, "border", true);
-    _$insertNode3(_el$3, _el$4);
-    _$insertNode3(_el$3, _el$5);
-    _$setProp3(_el$3, "flexDirection", "row");
-    _$setProp3(_el$3, "justifyContent", "space-between");
-    _$setProp3(_el$3, "width", "100%");
-    _$setProp3(_el$4, "wrapMode", "none");
-    _$insert3(_el$4, () => truncate(headerTitle(), Math.max(16, props.panel.width - 20)));
-    _$insertNode3(_el$5, _el$6);
-    _$insertNode3(_el$5, _el$7);
-    _$insertNode3(_el$5, _el$8);
-    _$setProp3(_el$5, "flexDirection", "row");
-    _$setProp3(_el$5, "gap", 1);
-    _$setProp3(_el$5, "flexShrink", 0);
-    _$setProp3(_el$6, "wrapMode", "none");
-    _$setProp3(_el$6, "onMouseDown", () => jumpLatest());
-    _$insert3(_el$6, () => autoFollow() ? "[LIVE]" : "[PAUSED]");
-    _$setProp3(_el$7, "wrapMode", "none");
-    _$insert3(_el$7, () => `${entries().length}/${totalBuffered()}`);
-    _$insertNode3(_el$8, _$createTextNode3(`[x]`));
-    _$setProp3(_el$8, "wrapMode", "none");
-    _$setProp3(_el$8, "onMouseDown", () => props.panel.close());
-    _$insertNode3(_el$0, _el$1);
-    _$insertNode3(_el$0, _el$13);
-    _$setProp3(_el$0, "flexDirection", "row");
-    _$setProp3(_el$0, "justifyContent", "space-between");
-    _$setProp3(_el$0, "width", "100%");
-    _$insertNode3(_el$1, _el$10);
-    _$insertNode3(_el$1, _el$11);
-    _$insertNode3(_el$1, _el$12);
-    _$setProp3(_el$1, "flexDirection", "row");
-    _$setProp3(_el$1, "gap", 1);
-    _$setProp3(_el$1, "flexShrink", 1);
-    _$setProp3(_el$10, "wrapMode", "none");
-    _$setProp3(_el$10, "onMouseDown", () => setScope((s) => s === "session" ? "all" : "session"));
-    _$insert3(_el$10, () => `[a] ${scope() === "session" ? "ses" : "all"}`);
-    _$setProp3(_el$11, "wrapMode", "none");
-    _$setProp3(_el$11, "onMouseDown", () => cycleLayer());
-    _$insert3(_el$11, () => `[l] ${layer()}`);
-    _$setProp3(_el$12, "wrapMode", "none");
-    _$setProp3(_el$12, "onMouseDown", () => setIncludeNoise((v) => !v));
-    _$insert3(_el$12, () => `[n] noise:${includeNoise() ? "on" : "off"}`);
-    _$insertNode3(_el$13, _el$14);
-    _$insertNode3(_el$13, _el$15);
-    _$setProp3(_el$13, "flexDirection", "row");
-    _$setProp3(_el$13, "gap", 1);
-    _$setProp3(_el$13, "flexShrink", 0);
-    _$setProp3(_el$14, "wrapMode", "none");
-    _$setProp3(_el$14, "onMouseDown", () => props.panel.toggleFullscreen());
-    _$insert3(_el$14, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
-    _$insertNode3(_el$15, _$createTextNode3(`[c] clr`));
-    _$setProp3(_el$15, "wrapMode", "none");
-    _$setProp3(_el$15, "onMouseDown", () => void handleClear());
-    _$insertNode3(_el$17, _el$18);
-    _$insertNode3(_el$17, _el$22);
-    _$setProp3(_el$17, "flexGrow", 1);
-    _$setProp3(_el$17, "minHeight", 0);
-    _$setProp3(_el$17, "width", "100%");
-    _$setProp3(_el$18, "flexDirection", "column");
-    _$setProp3(_el$18, "minHeight", 6);
-    _$setProp3(_el$18, "flexShrink", 0);
-    _$setProp3(_el$18, "border", true);
-    _$setProp3(_el$18, "onMouseDown", () => {
+    var _el$ = _$createElement4("box"), _el$2 = _$createElement4("box"), _el$3 = _$createElement4("box"), _el$4 = _$createElement4("text"), _el$5 = _$createElement4("box"), _el$6 = _$createElement4("text"), _el$7 = _$createElement4("text"), _el$8 = _$createElement4("text"), _el$0 = _$createElement4("box"), _el$1 = _$createElement4("box"), _el$10 = _$createElement4("text"), _el$11 = _$createElement4("text"), _el$12 = _$createElement4("text"), _el$13 = _$createElement4("box"), _el$14 = _$createElement4("text"), _el$15 = _$createElement4("text"), _el$17 = _$createElement4("box"), _el$18 = _$createElement4("box"), _el$22 = _$createElement4("box"), _el$23 = _$createElement4("box"), _el$24 = _$createElement4("text");
+    _$insertNode4(_el$, _el$2);
+    _$insertNode4(_el$, _el$17);
+    _$insertNode4(_el$, _el$23);
+    _$setProp4(_el$, "flexDirection", "column");
+    _$setProp4(_el$, "width", "100%");
+    _$setProp4(_el$, "height", "100%");
+    _$setProp4(_el$, "onMouseDown", () => props.panel.focus());
+    _$insertNode4(_el$2, _el$3);
+    _$insertNode4(_el$2, _el$0);
+    _$setProp4(_el$2, "flexDirection", "column");
+    _$setProp4(_el$2, "flexShrink", 0);
+    _$setProp4(_el$2, "width", "100%");
+    _$setProp4(_el$2, "paddingLeft", 1);
+    _$setProp4(_el$2, "paddingRight", 1);
+    _$setProp4(_el$2, "border", true);
+    _$insertNode4(_el$3, _el$4);
+    _$insertNode4(_el$3, _el$5);
+    _$setProp4(_el$3, "flexDirection", "row");
+    _$setProp4(_el$3, "justifyContent", "space-between");
+    _$setProp4(_el$3, "width", "100%");
+    _$setProp4(_el$4, "wrapMode", "none");
+    _$insert4(_el$4, () => truncate(headerTitle(), Math.max(16, props.panel.width - 20)));
+    _$insertNode4(_el$5, _el$6);
+    _$insertNode4(_el$5, _el$7);
+    _$insertNode4(_el$5, _el$8);
+    _$setProp4(_el$5, "flexDirection", "row");
+    _$setProp4(_el$5, "gap", 1);
+    _$setProp4(_el$5, "flexShrink", 0);
+    _$setProp4(_el$6, "wrapMode", "none");
+    _$setProp4(_el$6, "onMouseDown", () => jumpLatest());
+    _$insert4(_el$6, () => autoFollow() ? "[LIVE]" : "[PAUSED]");
+    _$setProp4(_el$7, "wrapMode", "none");
+    _$insert4(_el$7, () => `${entries().length}/${totalBuffered()}`);
+    _$insertNode4(_el$8, _$createTextNode4(`[x]`));
+    _$setProp4(_el$8, "wrapMode", "none");
+    _$setProp4(_el$8, "onMouseDown", () => props.panel.close());
+    _$insertNode4(_el$0, _el$1);
+    _$insertNode4(_el$0, _el$13);
+    _$setProp4(_el$0, "flexDirection", "row");
+    _$setProp4(_el$0, "justifyContent", "space-between");
+    _$setProp4(_el$0, "width", "100%");
+    _$insertNode4(_el$1, _el$10);
+    _$insertNode4(_el$1, _el$11);
+    _$insertNode4(_el$1, _el$12);
+    _$setProp4(_el$1, "flexDirection", "row");
+    _$setProp4(_el$1, "gap", 1);
+    _$setProp4(_el$1, "flexShrink", 1);
+    _$setProp4(_el$10, "wrapMode", "none");
+    _$setProp4(_el$10, "onMouseDown", () => setScope((s) => s === "session" ? "all" : "session"));
+    _$insert4(_el$10, () => `[a] ${scope() === "session" ? "ses" : "all"}`);
+    _$setProp4(_el$11, "wrapMode", "none");
+    _$setProp4(_el$11, "onMouseDown", () => cycleLayer());
+    _$insert4(_el$11, () => `[l] ${layer()}`);
+    _$setProp4(_el$12, "wrapMode", "none");
+    _$setProp4(_el$12, "onMouseDown", () => setIncludeNoise((v) => !v));
+    _$insert4(_el$12, () => `[n] noise:${includeNoise() ? "on" : "off"}`);
+    _$insertNode4(_el$13, _el$14);
+    _$insertNode4(_el$13, _el$15);
+    _$setProp4(_el$13, "flexDirection", "row");
+    _$setProp4(_el$13, "gap", 1);
+    _$setProp4(_el$13, "flexShrink", 0);
+    _$setProp4(_el$14, "wrapMode", "none");
+    _$setProp4(_el$14, "onMouseDown", () => props.panel.toggleFullscreen());
+    _$insert4(_el$14, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
+    _$insertNode4(_el$15, _$createTextNode4(`[c] clr`));
+    _$setProp4(_el$15, "wrapMode", "none");
+    _$setProp4(_el$15, "onMouseDown", () => void handleClear());
+    _$insertNode4(_el$17, _el$18);
+    _$insertNode4(_el$17, _el$22);
+    _$setProp4(_el$17, "flexGrow", 1);
+    _$setProp4(_el$17, "minHeight", 0);
+    _$setProp4(_el$17, "width", "100%");
+    _$setProp4(_el$18, "flexDirection", "column");
+    _$setProp4(_el$18, "minHeight", 6);
+    _$setProp4(_el$18, "flexShrink", 0);
+    _$setProp4(_el$18, "border", true);
+    _$setProp4(_el$18, "onMouseDown", () => {
       props.panel.focus();
       setSubFocus("list");
     });
-    _$insert3(_el$18, _$createComponent3(Show3, {
+    _$insert4(_el$18, _$createComponent4(Show4, {
       get when() {
         return error();
       },
       get children() {
-        var _el$19 = _$createElement3("box"), _el$20 = _$createElement3("text");
-        _$insertNode3(_el$19, _el$20);
-        _$setProp3(_el$19, "paddingLeft", 1);
-        _$setProp3(_el$19, "paddingRight", 1);
-        _$insert3(_el$20, () => truncate(error(), Math.max(16, listWidth() - 4)));
-        _$effect3((_$p) => _$setProp3(_el$20, "fg", context.theme.text.feedback.error.base, _$p));
+        var _el$19 = _$createElement4("box"), _el$20 = _$createElement4("text");
+        _$insertNode4(_el$19, _el$20);
+        _$setProp4(_el$19, "paddingLeft", 1);
+        _$setProp4(_el$19, "paddingRight", 1);
+        _$insert4(_el$20, () => truncate(error(), Math.max(16, listWidth() - 4)));
+        _$effect4((_$p) => _$setProp4(_el$20, "fg", context.theme.text.feedback.error.base, _$p));
         return _el$19;
       }
     }), null);
-    _$insert3(_el$18, _$createComponent3(Show3, {
+    _$insert4(_el$18, _$createComponent4(Show4, {
       get when() {
         return entries().length > 0;
       },
       get fallback() {
         return (() => {
-          var _el$25 = _$createElement3("box"), _el$26 = _$createElement3("text"), _el$27 = _$createElement3("text");
-          _$insertNode3(_el$25, _el$26);
-          _$insertNode3(_el$25, _el$27);
-          _$setProp3(_el$25, "flexDirection", "column");
-          _$setProp3(_el$25, "padding", 1);
-          _$setProp3(_el$25, "gap", 1);
-          _$setProp3(_el$25, "flexGrow", 1);
-          _$insert3(_el$26, () => loading() ? "Loading traffic\u2026" : "No raw traffic captured yet.");
-          _$insert3(_el$27, () => scope() === "session" ? "Prompt agy in this session, or press [a] all / [n] noise." : "Send a prompt on any agy/* session, or press [n] noise.");
-          _$effect3((_p$) => {
+          var _el$25 = _$createElement4("box"), _el$26 = _$createElement4("text"), _el$27 = _$createElement4("text");
+          _$insertNode4(_el$25, _el$26);
+          _$insertNode4(_el$25, _el$27);
+          _$setProp4(_el$25, "flexDirection", "column");
+          _$setProp4(_el$25, "padding", 1);
+          _$setProp4(_el$25, "gap", 1);
+          _$setProp4(_el$25, "flexGrow", 1);
+          _$insert4(_el$26, () => loading() ? "Loading traffic\u2026" : "No raw traffic captured yet.");
+          _$insert4(_el$27, () => scope() === "session" ? "Prompt agy in this session, or press [a] all / [n] noise." : "Send a prompt on any agy/* session, or press [n] noise.");
+          _$effect4((_p$) => {
             var _v$21 = context.theme.text.muted, _v$22 = context.theme.text.faint;
-            _v$21 !== _p$.e && (_p$.e = _$setProp3(_el$26, "fg", _v$21, _p$.e));
-            _v$22 !== _p$.t && (_p$.t = _$setProp3(_el$27, "fg", _v$22, _p$.t));
+            _v$21 !== _p$.e && (_p$.e = _$setProp4(_el$26, "fg", _v$21, _p$.e));
+            _v$22 !== _p$.t && (_p$.t = _$setProp4(_el$27, "fg", _v$22, _p$.t));
             return _p$;
           }, {
             e: undefined,
@@ -3144,13 +4108,13 @@ function TrafficPane(props) {
         })();
       },
       get children() {
-        var _el$21 = _$createElement3("scrollbox");
+        var _el$21 = _$createElement4("scrollbox");
         var _ref$ = listScrollRef;
-        typeof _ref$ === "function" ? _$use(_ref$, _el$21) : listScrollRef = _el$21;
-        _$setProp3(_el$21, "width", "100%");
-        _$setProp3(_el$21, "flexGrow", 1);
-        _$setProp3(_el$21, "minHeight", 0);
-        _$insert3(_el$21, _$createComponent3(For2, {
+        typeof _ref$ === "function" ? _$use2(_ref$, _el$21) : listScrollRef = _el$21;
+        _$setProp4(_el$21, "width", "100%");
+        _$setProp4(_el$21, "flexGrow", 1);
+        _$setProp4(_el$21, "minHeight", 0);
+        _$insert4(_el$21, _$createComponent4(For3, {
           get each() {
             return entries();
           },
@@ -3165,13 +4129,13 @@ function TrafficPane(props) {
               return truncate(`${prefix}${entry.summary}`, rowWidth());
             };
             return (() => {
-              var _el$28 = _$createElement3("box"), _el$29 = _$createElement3("text");
-              _$insertNode3(_el$28, _el$29);
-              _$setProp3(_el$28, "flexDirection", "column");
-              _$setProp3(_el$28, "width", "100%");
-              _$setProp3(_el$28, "paddingLeft", 1);
-              _$setProp3(_el$28, "paddingRight", 1);
-              _$setProp3(_el$28, "onMouseDown", () => {
+              var _el$28 = _$createElement4("box"), _el$29 = _$createElement4("text");
+              _$insertNode4(_el$28, _el$29);
+              _$setProp4(_el$28, "flexDirection", "column");
+              _$setProp4(_el$28, "width", "100%");
+              _$setProp4(_el$28, "paddingLeft", 1);
+              _$setProp4(_el$28, "paddingRight", 1);
+              _$setProp4(_el$28, "onMouseDown", () => {
                 props.panel.focus();
                 setSubFocus("list");
                 setSelectedSeq(entry.seq);
@@ -3179,12 +4143,12 @@ function TrafficPane(props) {
                 setAutoFollow(list.length > 0 && list[list.length - 1]?.seq === entry.seq);
                 rawScrollRef?.scrollTo(0);
               });
-              _$setProp3(_el$29, "wrapMode", "none");
-              _$insert3(_el$29, headline);
-              _$effect3((_p$) => {
+              _$setProp4(_el$29, "wrapMode", "none");
+              _$insert4(_el$29, headline);
+              _$effect4((_p$) => {
                 var _v$23 = isSel() ? context.theme.background.raised.high : undefined, _v$24 = entryColor(entry);
-                _v$23 !== _p$.e && (_p$.e = _$setProp3(_el$28, "backgroundColor", _v$23, _p$.e));
-                _v$24 !== _p$.t && (_p$.t = _$setProp3(_el$29, "fg", _v$24, _p$.t));
+                _v$23 !== _p$.e && (_p$.e = _$setProp4(_el$28, "backgroundColor", _v$23, _p$.e));
+                _v$24 !== _p$.t && (_p$.t = _$setProp4(_el$29, "fg", _v$24, _p$.t));
                 return _p$;
               }, {
                 e: undefined,
@@ -3197,79 +4161,79 @@ function TrafficPane(props) {
         return _el$21;
       }
     }), null);
-    _$setProp3(_el$22, "flexDirection", "column");
-    _$setProp3(_el$22, "flexGrow", 1);
-    _$setProp3(_el$22, "minHeight", 6);
-    _$setProp3(_el$22, "border", true);
-    _$setProp3(_el$22, "onMouseDown", () => {
+    _$setProp4(_el$22, "flexDirection", "column");
+    _$setProp4(_el$22, "flexGrow", 1);
+    _$setProp4(_el$22, "minHeight", 6);
+    _$setProp4(_el$22, "border", true);
+    _$setProp4(_el$22, "onMouseDown", () => {
       props.panel.focus();
       setSubFocus("raw");
     });
-    _$insert3(_el$22, _$createComponent3(Show3, {
+    _$insert4(_el$22, _$createComponent4(Show4, {
       get when() {
         return selectedEntry();
       },
       get fallback() {
         return (() => {
-          var _el$30 = _$createElement3("box"), _el$31 = _$createElement3("text");
-          _$insertNode3(_el$30, _el$31);
-          _$setProp3(_el$30, "padding", 1);
-          _$setProp3(_el$30, "flexGrow", 1);
-          _$insertNode3(_el$31, _$createTextNode3(`Select an entry to inspect its raw payload.`));
-          _$effect3((_$p) => _$setProp3(_el$31, "fg", context.theme.text.faint, _$p));
+          var _el$30 = _$createElement4("box"), _el$31 = _$createElement4("text");
+          _$insertNode4(_el$30, _el$31);
+          _$setProp4(_el$30, "padding", 1);
+          _$setProp4(_el$30, "flexGrow", 1);
+          _$insertNode4(_el$31, _$createTextNode4(`Select an entry to inspect its raw payload.`));
+          _$effect4((_$p) => _$setProp4(_el$31, "fg", context.theme.text.faint, _$p));
           return _el$30;
         })();
       },
       children: (cur) => [(() => {
-        var _el$33 = _$createElement3("box"), _el$34 = _$createElement3("box"), _el$35 = _$createElement3("text"), _el$36 = _$createElement3("box"), _el$38 = _$createElement3("text"), _el$39 = _$createElement3("text"), _el$41 = _$createElement3("text");
-        _$insertNode3(_el$33, _el$34);
-        _$insertNode3(_el$33, _el$41);
-        _$setProp3(_el$33, "flexDirection", "column");
-        _$setProp3(_el$33, "flexShrink", 0);
-        _$setProp3(_el$33, "width", "100%");
-        _$setProp3(_el$33, "paddingLeft", 1);
-        _$setProp3(_el$33, "paddingRight", 1);
-        _$insertNode3(_el$34, _el$35);
-        _$insertNode3(_el$34, _el$36);
-        _$setProp3(_el$34, "flexDirection", "row");
-        _$setProp3(_el$34, "justifyContent", "space-between");
-        _$setProp3(_el$34, "gap", 1);
-        _$setProp3(_el$34, "width", "100%");
-        _$setProp3(_el$35, "wrapMode", "none");
-        _$insert3(_el$35, () => truncate(rawMetaLine(), Math.max(12, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 30)));
-        _$insertNode3(_el$36, _el$38);
-        _$insertNode3(_el$36, _el$39);
-        _$setProp3(_el$36, "flexDirection", "row");
-        _$setProp3(_el$36, "gap", 1);
-        _$setProp3(_el$36, "flexShrink", 0);
-        _$insert3(_el$36, _$createComponent3(Show3, {
+        var _el$33 = _$createElement4("box"), _el$34 = _$createElement4("box"), _el$35 = _$createElement4("text"), _el$36 = _$createElement4("box"), _el$38 = _$createElement4("text"), _el$39 = _$createElement4("text"), _el$41 = _$createElement4("text");
+        _$insertNode4(_el$33, _el$34);
+        _$insertNode4(_el$33, _el$41);
+        _$setProp4(_el$33, "flexDirection", "column");
+        _$setProp4(_el$33, "flexShrink", 0);
+        _$setProp4(_el$33, "width", "100%");
+        _$setProp4(_el$33, "paddingLeft", 1);
+        _$setProp4(_el$33, "paddingRight", 1);
+        _$insertNode4(_el$34, _el$35);
+        _$insertNode4(_el$34, _el$36);
+        _$setProp4(_el$34, "flexDirection", "row");
+        _$setProp4(_el$34, "justifyContent", "space-between");
+        _$setProp4(_el$34, "gap", 1);
+        _$setProp4(_el$34, "width", "100%");
+        _$setProp4(_el$35, "wrapMode", "none");
+        _$insert4(_el$35, () => truncate(rawMetaLine(), Math.max(12, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 30)));
+        _$insertNode4(_el$36, _el$38);
+        _$insertNode4(_el$36, _el$39);
+        _$setProp4(_el$36, "flexDirection", "row");
+        _$setProp4(_el$36, "gap", 1);
+        _$setProp4(_el$36, "flexShrink", 0);
+        _$insert4(_el$36, _$createComponent4(Show4, {
           get when() {
             return headerEntries().length > 0;
           },
           get children() {
-            var _el$37 = _$createElement3("text");
-            _$setProp3(_el$37, "wrapMode", "none");
-            _$setProp3(_el$37, "onMouseDown", () => setShowHeaders((v) => !v));
-            _$insert3(_el$37, () => `[h] hdr(${headerEntries().length})`);
-            _$effect3((_$p) => _$setProp3(_el$37, "fg", showHeaders() ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
+            var _el$37 = _$createElement4("text");
+            _$setProp4(_el$37, "wrapMode", "none");
+            _$setProp4(_el$37, "onMouseDown", () => setShowHeaders((v) => !v));
+            _$insert4(_el$37, () => `[h] hdr(${headerEntries().length})`);
+            _$effect4((_$p) => _$setProp4(_el$37, "fg", showHeaders() ? context.theme.text.feedback.info.base : context.theme.text.faint, _$p));
             return _el$37;
           }
         }), _el$38);
-        _$setProp3(_el$38, "wrapMode", "none");
-        _$setProp3(_el$38, "onMouseDown", () => setPrettyJson((v) => !v));
-        _$insert3(_el$38, () => prettyJson() ? "[r] pretty" : "[r] raw");
-        _$insertNode3(_el$39, _$createTextNode3(`[y] copy`));
-        _$setProp3(_el$39, "wrapMode", "none");
-        _$setProp3(_el$39, "onMouseDown", () => void handleCopy());
-        _$setProp3(_el$41, "wrapMode", "none");
-        _$insert3(_el$41, () => truncate(rawIdLine(), Math.max(16, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 4)));
-        _$effect3((_p$) => {
+        _$setProp4(_el$38, "wrapMode", "none");
+        _$setProp4(_el$38, "onMouseDown", () => setPrettyJson((v) => !v));
+        _$insert4(_el$38, () => prettyJson() ? "[r] pretty" : "[r] raw");
+        _$insertNode4(_el$39, _$createTextNode4(`[y] copy`));
+        _$setProp4(_el$39, "wrapMode", "none");
+        _$setProp4(_el$39, "onMouseDown", () => void handleCopy());
+        _$setProp4(_el$41, "wrapMode", "none");
+        _$insert4(_el$41, () => truncate(rawIdLine(), Math.max(16, (isWide() ? props.panel.width - listWidth() : props.panel.width) - 4)));
+        _$effect4((_p$) => {
           var _v$25 = context.theme.background.raised.base, _v$26 = entryColor(cur()), _v$27 = context.theme.text.muted, _v$28 = context.theme.text.action.primary.base, _v$29 = context.theme.text.faint;
-          _v$25 !== _p$.e && (_p$.e = _$setProp3(_el$33, "backgroundColor", _v$25, _p$.e));
-          _v$26 !== _p$.t && (_p$.t = _$setProp3(_el$35, "fg", _v$26, _p$.t));
-          _v$27 !== _p$.a && (_p$.a = _$setProp3(_el$38, "fg", _v$27, _p$.a));
-          _v$28 !== _p$.o && (_p$.o = _$setProp3(_el$39, "fg", _v$28, _p$.o));
-          _v$29 !== _p$.i && (_p$.i = _$setProp3(_el$41, "fg", _v$29, _p$.i));
+          _v$25 !== _p$.e && (_p$.e = _$setProp4(_el$33, "backgroundColor", _v$25, _p$.e));
+          _v$26 !== _p$.t && (_p$.t = _$setProp4(_el$35, "fg", _v$26, _p$.t));
+          _v$27 !== _p$.a && (_p$.a = _$setProp4(_el$38, "fg", _v$27, _p$.a));
+          _v$28 !== _p$.o && (_p$.o = _$setProp4(_el$39, "fg", _v$28, _p$.o));
+          _v$29 !== _p$.i && (_p$.i = _$setProp4(_el$41, "fg", _v$29, _p$.i));
           return _p$;
         }, {
           e: undefined,
@@ -3280,91 +4244,91 @@ function TrafficPane(props) {
         });
         return _el$33;
       })(), (() => {
-        var _el$42 = _$createElement3("scrollbox"), _el$46 = _$createElement3("text");
-        _$insertNode3(_el$42, _el$46);
+        var _el$42 = _$createElement4("scrollbox"), _el$46 = _$createElement4("text");
+        _$insertNode4(_el$42, _el$46);
         var _ref$2 = rawScrollRef;
-        typeof _ref$2 === "function" ? _$use(_ref$2, _el$42) : rawScrollRef = _el$42;
-        _$setProp3(_el$42, "width", "100%");
-        _$setProp3(_el$42, "flexGrow", 1);
-        _$setProp3(_el$42, "minHeight", 0);
-        _$setProp3(_el$42, "paddingLeft", 1);
-        _$setProp3(_el$42, "paddingRight", 1);
-        _$insert3(_el$42, _$createComponent3(Show3, {
+        typeof _ref$2 === "function" ? _$use2(_ref$2, _el$42) : rawScrollRef = _el$42;
+        _$setProp4(_el$42, "width", "100%");
+        _$setProp4(_el$42, "flexGrow", 1);
+        _$setProp4(_el$42, "minHeight", 0);
+        _$setProp4(_el$42, "paddingLeft", 1);
+        _$setProp4(_el$42, "paddingRight", 1);
+        _$insert4(_el$42, _$createComponent4(Show4, {
           get when() {
-            return _$memo2(() => !!showHeaders())() && headerEntries().length > 0;
+            return _$memo3(() => !!showHeaders())() && headerEntries().length > 0;
           },
           get children() {
-            var _el$43 = _$createElement3("box"), _el$44 = _$createElement3("text");
-            _$insertNode3(_el$43, _el$44);
-            _$setProp3(_el$43, "flexDirection", "column");
-            _$setProp3(_el$43, "marginBottom", 1);
-            _$insertNode3(_el$44, _$createTextNode3(`Headers:`));
-            _$insert3(_el$43, _$createComponent3(For2, {
+            var _el$43 = _$createElement4("box"), _el$44 = _$createElement4("text");
+            _$insertNode4(_el$43, _el$44);
+            _$setProp4(_el$43, "flexDirection", "column");
+            _$setProp4(_el$43, "marginBottom", 1);
+            _$insertNode4(_el$44, _$createTextNode4(`Headers:`));
+            _$insert4(_el$43, _$createComponent4(For3, {
               get each() {
                 return headerEntries();
               },
               children: ([k, v]) => (() => {
-                var _el$49 = _$createElement3("text");
-                _$insert3(_el$49, `  ${k}: ${v}`);
-                _$effect3((_$p) => _$setProp3(_el$49, "fg", context.theme.text.muted, _$p));
+                var _el$49 = _$createElement4("text");
+                _$insert4(_el$49, `  ${k}: ${v}`);
+                _$effect4((_$p) => _$setProp4(_el$49, "fg", context.theme.text.muted, _$p));
                 return _el$49;
               })()
             }), null);
-            _$effect3((_$p) => _$setProp3(_el$44, "fg", context.theme.text.faint, _$p));
+            _$effect4((_$p) => _$setProp4(_el$44, "fg", context.theme.text.faint, _$p));
             return _el$43;
           }
         }), _el$46);
-        _$insert3(_el$46, formattedPayload);
-        _$insert3(_el$42, _$createComponent3(Show3, {
+        _$insert4(_el$46, formattedPayload);
+        _$insert4(_el$42, _$createComponent4(Show4, {
           get when() {
             return cur().truncated;
           },
           get children() {
-            var _el$47 = _$createElement3("box"), _el$48 = _$createElement3("text");
-            _$insertNode3(_el$47, _el$48);
-            _$setProp3(_el$47, "marginTop", 1);
-            _$insert3(_el$48, () => `[truncated for RPC safety \u2014 original size ${formatBytes(cur().bytes)}]`);
-            _$effect3((_$p) => _$setProp3(_el$48, "fg", context.theme.text.feedback.warning.base, _$p));
+            var _el$47 = _$createElement4("box"), _el$48 = _$createElement4("text");
+            _$insertNode4(_el$47, _el$48);
+            _$setProp4(_el$47, "marginTop", 1);
+            _$insert4(_el$48, () => `[truncated for RPC safety \u2014 original size ${formatBytes2(cur().bytes)}]`);
+            _$effect4((_$p) => _$setProp4(_el$48, "fg", context.theme.text.feedback.warning.base, _$p));
             return _el$47;
           }
         }), null);
-        _$effect3((_$p) => _$setProp3(_el$46, "fg", context.theme.text.base, _$p));
+        _$effect4((_$p) => _$setProp4(_el$46, "fg", context.theme.text.base, _$p));
         return _el$42;
       })()]
     }));
-    _$insertNode3(_el$23, _el$24);
-    _$setProp3(_el$23, "flexDirection", "row");
-    _$setProp3(_el$23, "flexShrink", 0);
-    _$setProp3(_el$23, "justifyContent", "space-between");
-    _$setProp3(_el$23, "width", "100%");
-    _$setProp3(_el$23, "paddingLeft", 1);
-    _$setProp3(_el$23, "paddingRight", 1);
-    _$setProp3(_el$24, "wrapMode", "none");
-    _$insert3(_el$24, () => truncate(props.panel.focused ? "\u2191\u2193/jk nav \xB7 Tab pane \xB7 J/K raw \xB7 a scope \xB7 l layer \xB7 n noise \xB7 h hdr \xB7 r fmt \xB7 y copy \xB7 f full \xB7 esc close" : "click pane to focus \xB7 live streaming", Math.max(18, props.panel.width - 2)));
-    _$effect3((_p$) => {
+    _$insertNode4(_el$23, _el$24);
+    _$setProp4(_el$23, "flexDirection", "row");
+    _$setProp4(_el$23, "flexShrink", 0);
+    _$setProp4(_el$23, "justifyContent", "space-between");
+    _$setProp4(_el$23, "width", "100%");
+    _$setProp4(_el$23, "paddingLeft", 1);
+    _$setProp4(_el$23, "paddingRight", 1);
+    _$setProp4(_el$24, "wrapMode", "none");
+    _$insert4(_el$24, () => truncate(props.panel.focused ? "\u2191\u2193/jk nav \xB7 Tab pane \xB7 J/K raw \xB7 a scope \xB7 l layer \xB7 n noise \xB7 h hdr \xB7 r fmt \xB7 y copy \xB7 f full \xB7 esc close" : "click pane to focus \xB7 live streaming", Math.max(18, props.panel.width - 2)));
+    _$effect4((_p$) => {
       var _v$ = context.theme.background.base, _v$2 = context.theme.background.raised.base, _v$3 = props.panel.focused ? context.theme.text.action.primary.base : context.theme.border.base, _v$4 = context.theme.text.base, _v$5 = autoFollow() ? context.theme.text.feedback.success.base : context.theme.text.feedback.warning.base, _v$6 = context.theme.text.faint, _v$7 = context.theme.text.muted, _v$8 = scope() === "all" ? context.theme.text.feedback.info.base : context.theme.text.muted, _v$9 = layer() !== "all" ? context.theme.text.feedback.info.base : context.theme.text.muted, _v$0 = includeNoise() ? context.theme.text.feedback.warning.base : context.theme.text.faint, _v$1 = context.theme.text.muted, _v$10 = context.theme.text.faint, _v$11 = isWide() ? "row" : "column", _v$12 = isWide() ? listWidth() : "100%", _v$13 = isWide() ? "100%" : "42%", _v$14 = props.panel.focused && subFocus() === "list" ? context.theme.text.action.primary.base : context.theme.border.base, _v$15 = context.theme.background.raised.base, _v$16 = isWide() ? undefined : "100%", _v$17 = props.panel.focused && subFocus() === "raw" ? context.theme.text.action.primary.base : context.theme.border.base, _v$18 = context.theme.background.base, _v$19 = context.theme.background.raised.base, _v$20 = context.theme.text.faint;
-      _v$ !== _p$.e && (_p$.e = _$setProp3(_el$, "backgroundColor", _v$, _p$.e));
-      _v$2 !== _p$.t && (_p$.t = _$setProp3(_el$2, "backgroundColor", _v$2, _p$.t));
-      _v$3 !== _p$.a && (_p$.a = _$setProp3(_el$2, "borderColor", _v$3, _p$.a));
-      _v$4 !== _p$.o && (_p$.o = _$setProp3(_el$4, "fg", _v$4, _p$.o));
-      _v$5 !== _p$.i && (_p$.i = _$setProp3(_el$6, "fg", _v$5, _p$.i));
-      _v$6 !== _p$.n && (_p$.n = _$setProp3(_el$7, "fg", _v$6, _p$.n));
-      _v$7 !== _p$.s && (_p$.s = _$setProp3(_el$8, "fg", _v$7, _p$.s));
-      _v$8 !== _p$.h && (_p$.h = _$setProp3(_el$10, "fg", _v$8, _p$.h));
-      _v$9 !== _p$.r && (_p$.r = _$setProp3(_el$11, "fg", _v$9, _p$.r));
-      _v$0 !== _p$.d && (_p$.d = _$setProp3(_el$12, "fg", _v$0, _p$.d));
-      _v$1 !== _p$.l && (_p$.l = _$setProp3(_el$14, "fg", _v$1, _p$.l));
-      _v$10 !== _p$.u && (_p$.u = _$setProp3(_el$15, "fg", _v$10, _p$.u));
-      _v$11 !== _p$.c && (_p$.c = _$setProp3(_el$17, "flexDirection", _v$11, _p$.c));
-      _v$12 !== _p$.w && (_p$.w = _$setProp3(_el$18, "width", _v$12, _p$.w));
-      _v$13 !== _p$.m && (_p$.m = _$setProp3(_el$18, "height", _v$13, _p$.m));
-      _v$14 !== _p$.f && (_p$.f = _$setProp3(_el$18, "borderColor", _v$14, _p$.f));
-      _v$15 !== _p$.y && (_p$.y = _$setProp3(_el$18, "backgroundColor", _v$15, _p$.y));
-      _v$16 !== _p$.g && (_p$.g = _$setProp3(_el$22, "width", _v$16, _p$.g));
-      _v$17 !== _p$.p && (_p$.p = _$setProp3(_el$22, "borderColor", _v$17, _p$.p));
-      _v$18 !== _p$.b && (_p$.b = _$setProp3(_el$22, "backgroundColor", _v$18, _p$.b));
-      _v$19 !== _p$.T && (_p$.T = _$setProp3(_el$23, "backgroundColor", _v$19, _p$.T));
-      _v$20 !== _p$.A && (_p$.A = _$setProp3(_el$24, "fg", _v$20, _p$.A));
+      _v$ !== _p$.e && (_p$.e = _$setProp4(_el$, "backgroundColor", _v$, _p$.e));
+      _v$2 !== _p$.t && (_p$.t = _$setProp4(_el$2, "backgroundColor", _v$2, _p$.t));
+      _v$3 !== _p$.a && (_p$.a = _$setProp4(_el$2, "borderColor", _v$3, _p$.a));
+      _v$4 !== _p$.o && (_p$.o = _$setProp4(_el$4, "fg", _v$4, _p$.o));
+      _v$5 !== _p$.i && (_p$.i = _$setProp4(_el$6, "fg", _v$5, _p$.i));
+      _v$6 !== _p$.n && (_p$.n = _$setProp4(_el$7, "fg", _v$6, _p$.n));
+      _v$7 !== _p$.s && (_p$.s = _$setProp4(_el$8, "fg", _v$7, _p$.s));
+      _v$8 !== _p$.h && (_p$.h = _$setProp4(_el$10, "fg", _v$8, _p$.h));
+      _v$9 !== _p$.r && (_p$.r = _$setProp4(_el$11, "fg", _v$9, _p$.r));
+      _v$0 !== _p$.d && (_p$.d = _$setProp4(_el$12, "fg", _v$0, _p$.d));
+      _v$1 !== _p$.l && (_p$.l = _$setProp4(_el$14, "fg", _v$1, _p$.l));
+      _v$10 !== _p$.u && (_p$.u = _$setProp4(_el$15, "fg", _v$10, _p$.u));
+      _v$11 !== _p$.c && (_p$.c = _$setProp4(_el$17, "flexDirection", _v$11, _p$.c));
+      _v$12 !== _p$.w && (_p$.w = _$setProp4(_el$18, "width", _v$12, _p$.w));
+      _v$13 !== _p$.m && (_p$.m = _$setProp4(_el$18, "height", _v$13, _p$.m));
+      _v$14 !== _p$.f && (_p$.f = _$setProp4(_el$18, "borderColor", _v$14, _p$.f));
+      _v$15 !== _p$.y && (_p$.y = _$setProp4(_el$18, "backgroundColor", _v$15, _p$.y));
+      _v$16 !== _p$.g && (_p$.g = _$setProp4(_el$22, "width", _v$16, _p$.g));
+      _v$17 !== _p$.p && (_p$.p = _$setProp4(_el$22, "borderColor", _v$17, _p$.p));
+      _v$18 !== _p$.b && (_p$.b = _$setProp4(_el$22, "backgroundColor", _v$18, _p$.b));
+      _v$19 !== _p$.T && (_p$.T = _$setProp4(_el$23, "backgroundColor", _v$19, _p$.T));
+      _v$20 !== _p$.A && (_p$.A = _$setProp4(_el$24, "fg", _v$20, _p$.A));
       return _p$;
     }, {
       e: undefined,
@@ -3397,6 +4361,7 @@ function TrafficPane(props) {
 // src/tui.tsx
 var PICKER_NEW_VALUE = "__agy_new__";
 var TRAFFIC_PANEL_NAME = "agy.traffic";
+var ARTIFACT_PANEL_NAME = "agy.artifact";
 var APPROVAL_CUSTOM_VALUE = "__agy_custom__";
 var APPROVAL_PERSIST_VALUE = "__agy_persist__";
 var SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"]);
@@ -3800,7 +4765,7 @@ var tui_default = Plugin.define({
       }
       await openNativeSession(picked);
     };
-    const [localAgentMap, setLocalAgentMap] = createSignal4({});
+    const [localAgentMap, setLocalAgentMap] = createSignal5({});
     const savedNonPlanVariantBySession = new Map;
     let suppressVariantTrackUntil = 0;
     let pendingExpectedVariant = null;
@@ -4214,7 +5179,10 @@ var tui_default = Plugin.define({
         });
       }
     };
-    const [trafficPreset, setTrafficPreset] = createSignal4({
+    const [trafficPreset, setTrafficPreset] = createSignal5({
+      version: 0
+    });
+    const [artifactPreset, setArtifactPreset] = createSignal5({
       version: 0
     });
     const handleTrafficCommand = async (rawArg) => {
@@ -4284,6 +5252,156 @@ var tui_default = Plugin.define({
           duration: 3000
         });
       }
+    };
+    const handleArtifactCommand = async (rawArg) => {
+      const tokens = (rawArg ?? "").trim().split(/\s+/).filter(Boolean);
+      const lowerTokens = tokens.map((t) => t.toLowerCase());
+      if (lowerTokens.includes("close") || lowerTokens.includes("off")) {
+        context.ui.panel.close();
+        return;
+      }
+      const sid = currentSessionID();
+      if (!sid) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "Open an agy session first (use /agy)",
+          variant: "warning",
+          duration: 2800
+        });
+        return;
+      }
+      let presentation;
+      let forceList = false;
+      const queryParts = [];
+      for (const tok of tokens) {
+        const lower = tok.toLowerCase();
+        if (lower === "full" || lower === "fullscreen")
+          presentation = "fullscreen";
+        else if (lower === "pane" || lower === "panel")
+          presentation = "panel";
+        else if (lower === "list" || lower === "pick")
+          forceList = true;
+        else
+          queryParts.push(tok);
+      }
+      const query = queryParts.join(" ").trim();
+      let listRes;
+      try {
+        listRes = await rpc.artifactsList({
+          sessionID: sid
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return;
+      }
+      if (!listRes.cascadeId) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "No active agy conversation in this session yet. Send a prompt or attach one via /agy.",
+          variant: "info",
+          duration: 3000
+        });
+        return;
+      }
+      const items = listRes.artifacts;
+      if (items.length === 0) {
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: "No artifacts created yet in this agy conversation.",
+          variant: "info",
+          duration: 2600
+        });
+        return;
+      }
+      const openArtifactInPanel = (name, pres) => {
+        setArtifactPreset((prev) => ({
+          name,
+          version: prev.version + 1
+        }));
+        const opened = context.ui.panel.open(ARTIFACT_PANEL_NAME, pres ? {
+          presentation: pres
+        } : undefined);
+        if (!opened) {
+          context.ui.toast.show({
+            title: "Antigravity artifact",
+            message: "Unable to open artifact panel in this view.",
+            variant: "warning",
+            duration: 2600
+          });
+        }
+      };
+      if (query) {
+        const qLower = query.toLowerCase();
+        const stripMd = (s) => s.toLowerCase().replace(/\.md$/i, "");
+        const match = items.find((a) => a.name.toLowerCase() === qLower) || items.find((a) => stripMd(a.name) === stripMd(qLower)) || items.find((a) => a.name.toLowerCase().startsWith(qLower)) || items.find((a) => a.name.toLowerCase().includes(qLower));
+        if (match) {
+          openArtifactInPanel(match.name, presentation);
+          return;
+        }
+        context.ui.toast.show({
+          title: "Antigravity artifact",
+          message: `No artifact matching "${query}". Showing all artifacts\u2026`,
+          variant: "warning",
+          duration: 2400
+        });
+      }
+      if (!forceList && items.length === 1) {
+        openArtifactInPanel(items[0].name, presentation);
+        return;
+      }
+      const byName = new Map(items.map((a) => [a.name, a]));
+      let openFullscreenName = null;
+      const picked = await context.ui.dialog.select({
+        title: `Antigravity Artifacts (${listRes.cascadeId.slice(0, 8)})`,
+        placeholder: "Filter artifacts by name or summary\u2026",
+        options: items.map((a) => ({
+          title: a.requestFeedback ? `${a.name} [review]` : a.name,
+          value: a.name,
+          category: a.requestFeedback ? "Plans & Review" : a.kind === "binary" ? "Media & Files" : "Artifacts",
+          description: a.summary ? truncate(a.summary, 88) : `${a.kind} \xB7 ${a.sizeBytes >= 1024 ? `${(a.sizeBytes / 1024).toFixed(1)}KB` : `${a.sizeBytes}B`}`,
+          footer: formatShortAge(a.updatedAt)
+        })),
+        actions: [{
+          bind: "ctrl+f",
+          title: "Fullscreen",
+          side: "left",
+          selection: "required",
+          onTrigger: (val) => {
+            if (!val)
+              return;
+            openFullscreenName = val;
+            context.ui.dialog.clear();
+          }
+        }, {
+          bind: "ctrl+y",
+          title: "Copy path",
+          side: "left",
+          selection: "required",
+          onTrigger: (val) => {
+            const target = val ? byName.get(val) : undefined;
+            if (!target)
+              return;
+            const ok = copyToClipboard(target.path);
+            context.ui.toast.show({
+              title: "Antigravity artifact",
+              message: ok ? `Copied: ${target.path}` : target.path,
+              variant: ok ? "success" : "info",
+              duration: 2400
+            });
+          }
+        }]
+      });
+      if (openFullscreenName) {
+        openArtifactInPanel(openFullscreenName, "fullscreen");
+        return;
+      }
+      if (!picked)
+        return;
+      openArtifactInPanel(picked, presentation);
     };
     const hydrationTimers = new Set;
     const ensureFormHydrated = (sessionID, expectedFormID) => {
@@ -4674,7 +5792,7 @@ var tui_default = Plugin.define({
         agentCycleInFlight = false;
       }
     };
-    createEffect4(() => {
+    createEffect5(() => {
       const sid = currentSessionID();
       const cur = context.ui.model.current();
       if (!sid || cur?.providerID !== "agy")
@@ -4741,23 +5859,38 @@ var tui_default = Plugin.define({
         return;
       syncFormCleared(sid);
     });
-    const unregisterTrafficPanel = context.ui.slot({
+    const unregisterSessionPanel = context.ui.slot({
       append: "session.panel",
-      render: (panel) => _$createComponent4(Show4, {
-        get when() {
-          return panel.name === TRAFFIC_PANEL_NAME;
-        },
+      render: (panel) => _$createComponent5(Switch, {
         get children() {
-          return _$createComponent4(TrafficPane, {
-            panel,
-            preset: trafficPreset
-          });
+          return [_$createComponent5(Match, {
+            get when() {
+              return panel.name === TRAFFIC_PANEL_NAME;
+            },
+            get children() {
+              return _$createComponent5(TrafficPane, {
+                panel,
+                preset: trafficPreset
+              });
+            }
+          }), _$createComponent5(Match, {
+            get when() {
+              return panel.name === ARTIFACT_PANEL_NAME;
+            },
+            get children() {
+              return _$createComponent5(ArtifactPane, {
+                panel,
+                preset: artifactPreset,
+                onPickArtifact: () => void handleArtifactCommand("list")
+              });
+            }
+          })];
         }
       })
     });
     const unregisterComposerTop = context.ui.slot({
       append: "session.composer.top",
-      render: (input) => _$createComponent4(AgyPendingActionSlot, {
+      render: (input) => _$createComponent5(AgyPendingActionSlot, {
         get sessionID() {
           return input.sessionID;
         },
@@ -4766,11 +5899,11 @@ var tui_default = Plugin.define({
     });
     const unregisterPromptFooter = context.ui.slot({
       append: "prompt.footer.status",
-      render: (input) => _$createComponent4(AgyPromptFooterSlot, input)
+      render: (input) => _$createComponent5(AgyPromptFooterSlot, input)
     });
     const unregisterSidebar = context.ui.slot({
       append: "sidebar.content",
-      render: (input) => _$createComponent4(AgySidebarSlot, {
+      render: (input) => _$createComponent5(AgySidebarSlot, {
         get sessionID() {
           return input.sessionID;
         },
@@ -4779,7 +5912,7 @@ var tui_default = Plugin.define({
     });
     const unregisterFooter = context.ui.slot({
       append: "home.footer.status",
-      render: () => _$createComponent4(AgyHomeFooterSlot, {})
+      render: () => _$createComponent5(AgyHomeFooterSlot, {})
     });
     context.keymap.layer(() => {
       const candidate = context.keymap.shortcuts("agent.cycle")[0];
@@ -4858,6 +5991,19 @@ var tui_default = Plugin.define({
         },
         run: () => void openApprovalDialog()
       }, {
+        id: "agy.artifact",
+        title: "Antigravity: view session artifacts (/artifact)",
+        group: "Antigravity",
+        description: "Browse and read Markdown plans, walkthroughs, and other artifacts for the current agy conversation",
+        palette: true,
+        suggested: true,
+        slash: {
+          name: "artifact",
+          aliases: ["agy-artifact"],
+          arguments: true
+        },
+        run: (input) => void handleArtifactCommand(input)
+      }, {
         id: "agy.traffic",
         title: "Antigravity: open raw ACP traffic pane",
         group: "Antigravity",
@@ -4920,7 +6066,7 @@ var tui_default = Plugin.define({
       unsubFormHydration();
       unsubApprovalPending();
       unsubApprovalCleared();
-      unregisterTrafficPanel();
+      unregisterSessionPanel();
       unregisterComposerTop();
       unregisterPromptFooter();
       unregisterSidebar();
