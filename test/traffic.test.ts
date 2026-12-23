@@ -523,4 +523,51 @@ describe("wrapped createAgyServerClient & AgyLanguageModel ACP traffic capture",
 
     store.dispose()
   })
+
+  test("abbreviates large base64 media blobs and summarizes multimodal prompts & session/fork cleanly", () => {
+    const store = new TrafficStore()
+    const bigB64 = "A".repeat(4096)
+    const entry = store.recordAcpWireEvent({
+      kind: "acp.request",
+      direction: "out",
+      timestamp: new Date().toISOString(),
+      id: 9,
+      method: "session/prompt",
+      sessionId: "cas-media-1",
+      params: {
+        sessionId: "cas-media-1",
+        prompt: [
+          { type: "text", text: "What is in this screenshot?" },
+          { type: "image", mimeType: "image/png", data: bigB64 },
+        ],
+      },
+    })
+    expect(entry.summary).toContain("+1 img")
+    expect(entry.payload).toContain("[base64 image/png · ~3 KB]")
+    expect(entry.payload).not.toContain(bigB64)
+
+    const forkReq = store.recordAcpWireEvent({
+      kind: "acp.request",
+      direction: "out",
+      timestamp: new Date().toISOString(),
+      id: 10,
+      method: "session/fork",
+      sessionId: "cas-media-1",
+      params: { sessionId: "cas-media-1", cwd: "/tmp/repo", mcpServers: [] },
+    })
+    expect(forkReq.summary).toBe("session/fork · cas-medi")
+
+    const forkRes = store.recordAcpWireEvent({
+      kind: "acp.response",
+      direction: "in",
+      timestamp: new Date().toISOString(),
+      id: 10,
+      method: "session/fork",
+      sessionId: "cas-fork-2",
+      durationMs: 14,
+      result: { sessionId: "cas-fork-2" },
+    })
+    expect(forkRes.summary).toBe("ok 14ms · session cas-fork")
+    store.dispose()
+  })
 })

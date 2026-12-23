@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createSignal } from "solid-js"
 import { formatRpcError, type RpcPendingInteraction, type RpcSessionSummary } from "./rpc.ts"
+import { buildOpenCodeImportPayload } from "./ui/history-import.ts"
 import { AgyPendingActionSlot } from "./ui/PendingActionSlot.tsx"
 import {
   AgyHomeFooterSlot,
@@ -94,9 +95,96 @@ export default Plugin.define({
       return route.type === "session" ? route.sessionID : undefined
     }
 
+    const resolveProjectId = async (workspaceDir: string): Promise<string> => {
+      try {
+        const curSid = currentSessionID()
+        if (curSid) {
+          const curSess = context.data.session.get(curSid)
+          if (curSess?.projectID) return String(curSess.projectID)
+        }
+      } catch {}
+      try {
+        const listed = await context.client.session.list({ directory: workspaceDir, limit: 1 } as never)
+        const first = (listed as { data?: Array<{ projectID?: string }> } | undefined)?.data?.[0]
+        if (first?.projectID) return String(first.projectID)
+      } catch {}
+      try {
+        const projects = await context.client.project.list()
+        const arr = Array.isArray(projects)
+          ? projects
+          : Array.isArray((projects as { data?: unknown[] } | undefined)?.data)
+            ? ((projects as { data: unknown[] }).data)
+            : []
+        const canonWs = canonicalizeDir(workspaceDir)
+        for (const proj of arr) {
+          const rec = proj as { id?: string; worktree?: string; sandboxes?: string[] }
+          if (!rec?.id) continue
+          if (rec.worktree && canonicalizeDir(rec.worktree) === canonWs) return String(rec.id)
+          if (Array.isArray(rec.sandboxes) && rec.sandboxes.some((s) => canonicalizeDir(s) === canonWs)) {
+            return String(rec.id)
+          }
+        }
+      } catch {}
+      return "global"
+    }
+
     const openNativeSession = async (cascadeId?: string) => {
       const workspaceDir = resolveWorkspaceDir()
       try {
+        // Option B (primary): import prior `agy` turns directly as native OpenCode multi-turn messages
+        // via `context.client.experimental.session.import`, with automatic fallback to Option A below.
+        if (cascadeId && typeof context.client.experimental?.session?.import === "function") {
+          try {
+            const prepared = await rpc.sessionHistoryPrepare({ cascadeId, workspaceDir })
+            if (prepared.existingSessionID) {
+              context.ui.router.navigate({ type: "session", sessionID: prepared.existingSessionID })
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Switched to cascade ${cascadeId.slice(0, 8)}`,
+                variant: "info",
+                duration: 2800,
+              })
+              return
+            }
+
+            if (prepared.messages.length > 0) {
+              const projectID = await resolveProjectId(prepared.workspaceDir)
+              const payload = buildOpenCodeImportPayload(prepared, { projectID })
+              const imported = await context.client.experimental.session.import(payload as never)
+              const importedId = String(imported.id)
+              await rpc.sessionBindImported({
+                sessionID: importedId,
+                cascadeId: prepared.cascadeId,
+                workspaceDir: prepared.workspaceDir,
+                title: prepared.title,
+                mode: prepared.mode,
+                lastStepCount: prepared.totalSteps,
+                lastMessageCount: prepared.totalMessages,
+                isBusy: prepared.isBusy,
+                hasPendingInteraction: prepared.hasPendingInteraction,
+                resolvedStatus: prepared.resolvedStatus,
+              })
+              context.ui.router.navigate({ type: "session", sessionID: importedId })
+              const short = cascadeId.slice(0, 8)
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Imported cascade ${short} (${prepared.messages.length} items · ${prepared.resolvedStatus})`,
+                variant: "info",
+                duration: 3000,
+              })
+              return
+            }
+          } catch (importErr) {
+            // Automatic Option A fallback if `experimental.session.import` rejects or drifts
+            console.warn(
+              `[agy.tui] native session import unavailable, falling back to replay recap: ${
+                importErr instanceof Error ? importErr.message : String(importErr)
+              }`,
+            )
+          }
+        }
+
+        // Option A fallback (or brand-new empty session): server creates session + read-only history recap if idle
         const res = await rpc.sessionAttachNative({
           ...(cascadeId ? { cascadeId } : {}),
           workspaceDir,

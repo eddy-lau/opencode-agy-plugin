@@ -20,14 +20,21 @@ import {
   AGY_DEFAULT_MODEL_ID,
   AGY_PROVIDER_ID,
   VALID_ACP_MODES,
+  buildAcpPromptBlocksFromFiles,
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
+  mapAgyToolDetail,
+  mapContextMeterToOpenCodeTokens,
   normalizeAcpMode,
   type AgyProviderSdk,
 } from "./provider.ts"
 import {
   AgyRpc,
   type RpcAttachNativeResponse,
+  type RpcBindImportedResponse,
+  type RpcHistoryMessage,
+  type RpcHistoryPrepareResponse,
+  type RpcHistoryToolItem,
   type RpcPendingInteractionState,
   type RpcSessionBindingState,
   type RpcTrafficListResponse,
@@ -50,6 +57,11 @@ const FALLBACK_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "goal", description: "Run an agy goal-oriented session" },
   { name: "grill-me", description: "Interactive design interview with agy" },
   { name: "compact", description: "Compact agy conversation context" },
+  { name: "schedule", description: "Run an instruction on a schedule or timer in agy" },
+  { name: "browser", description: "Invoke the agy browser agent for web tasks" },
+  { name: "teamwork", description: "Invoke an agy agent team for larger tasks" },
+  { name: "learn", description: "Capture reusable skills or rules from recent agy work" },
+  { name: "usage", description: "View agy session token usage and account quota" },
 ]
 
 function mapGatewayError(err: unknown): {
@@ -110,10 +122,18 @@ function createInteractionHost(ctx: Parameters<PluginAPI.Plugin["setup"]>[0]): O
       const rec = info as {
         agent?: unknown
         parentID?: unknown
+        title?: unknown
+        fork?: { sessionID?: unknown; boundary?: unknown }
       }
+      const forkSessionID =
+        rec.fork && typeof rec.fork === "object" && typeof rec.fork.sessionID === "string" && rec.fork.sessionID
+          ? rec.fork.sessionID
+          : undefined
       return {
         agent: typeof rec.agent === "string" ? rec.agent : undefined,
         parentID: typeof rec.parentID === "string" && rec.parentID ? rec.parentID : undefined,
+        title: typeof rec.title === "string" && rec.title ? rec.title : undefined,
+        ...(forkSessionID ? { fork: { sessionID: forkSessionID, boundary: rec.fork?.boundary } } : {}),
       }
     },
   }
@@ -192,6 +212,9 @@ export function registerLiveAgySdk(
     abortSessionTurn(sessionID: string): boolean {
       return resolveLiveSdk().abortSessionTurn(sessionID)
     },
+    isTurnActive(sessionID: string): boolean {
+      return resolveLiveSdk().isTurnActive(sessionID)
+    },
   }
 
   const unregister = () => {
@@ -260,7 +283,7 @@ function buildProviderModels(
   const defaultModel = {
     ...Model.Info.default(providerID, Model.ID.make(AGY_DEFAULT_MODEL_ID)),
     name: defaultName,
-    capabilities: { tools: false, input: ["text", "image"], output: ["text"] },
+    capabilities: { tools: false, input: ["text", "image", "audio", "pdf"], output: ["text"] },
     variants: AGY_MODEL_VARIANTS,
     limit: {
       context: resolveModelContextLimit(AGY_DEFAULT_MODEL_ID, gatewayModels, opts),
@@ -279,7 +302,7 @@ function buildProviderModels(
       name: m.name || id,
       capabilities: {
         tools: false,
-        input: m.supportsImages ? ["text", "image"] : ["text"],
+        input: m.supportsImages ? ["text", "image", "audio", "pdf"] : ["text", "audio", "pdf"],
         output: ["text"],
       },
       variants: AGY_MODEL_VARIANTS,
@@ -343,8 +366,15 @@ export default Plugin.define({
 
     // TrajectoryId lookup cache populated from session lists (fallback for interaction payloads)
     const trajectoryIdByCascade = new Map<string, string>()
-    // Sessions flagged by `session.hook("context")` or `sessionAttachNative` for sync turns
+    // Sessions flagged by `session.hook("context")` or `sessionAttachNative` for sync / replay / steer turns
     const pendingIosSync = new Set<string>()
+    const pendingHistoryReplay = new Set<string>()
+    const pendingSteered = new Set<string>()
+    // Deduplication for mid-turn steering & in-flight session forks
+    const steeredMessageIds = new Set<string>()
+    const steeredTextsBySession = new Map<string, string[]>()
+    const steeredPromptInFlight = new Set<string>()
+    const inFlightForksBySession = new Map<string, Promise<void>>()
     // Explicit `/agy-mode` selection queued before turn 1 creates an ACP session
     const pendingModeBySession = new Map<string, string>()
     // Live pending interactions / plan-proceed prompts active on native OpenCode sessions
@@ -355,6 +385,9 @@ export default Plugin.define({
     let providerTransformReady = false
     let providerReloadInFlight = false
     let providerReloadQueued = false
+    let commandTransformReady = false
+    let commandReloadInFlight = false
+    let commandReloadQueued = false
 
     const syncObservedContextLimit = (modelId: string, maxTokens: number) => {
       const cleanId = modelId.trim() || AGY_DEFAULT_MODEL_ID
@@ -448,14 +481,65 @@ export default Plugin.define({
       // ---------- 1. In-process `agy` AI SDK v3 provider ----------
       const providerID = Provider.ID.make(AGY_PROVIDER_ID)
 
+      const ensureForkBound = (newSessionID: string, explicitParentID?: string): Promise<void> => {
+        const sid = newSessionID.trim()
+        if (!sid || sessionMap.getBySession(sid)?.cascadeId) {
+          return Promise.resolve()
+        }
+        const existingJob = inFlightForksBySession.get(sid)
+        if (existingJob) return existingJob
+
+        const job = (async () => {
+          const info = await interactionHost.getSession(sid).catch(() => undefined)
+          const parentSid = (explicitParentID || info?.fork?.sessionID || "").trim()
+          if (!parentSid || parentSid === sid) return
+          const parentBinding = sessionMap.getBySession(parentSid)
+          if (!parentBinding?.cascadeId || typeof client.forkSession !== "function") return
+          if (parentBinding.workspaceDir && canonicalizePath(parentBinding.workspaceDir) !== defaultDir) return
+
+          const targetDir = parentBinding.workspaceDir || defaultDir
+          const forked = await traffic.runWithSession(sid, () =>
+            client.forkSession!({
+              cascadeId: parentBinding.cascadeId,
+              cwd: targetDir,
+            }),
+          )
+          sessionMap.bind(sid, {
+            cascadeId: forked.cascadeId,
+            trajectoryId: forked.trajectoryId || forked.cascadeId,
+            workspaceDir: targetDir,
+            ...(info?.title || parentBinding.title ? { title: info?.title || parentBinding.title } : {}),
+            ...(forked.mode || parentBinding.mode ? { mode: forked.mode || parentBinding.mode } : {}),
+            ...(parentBinding.nonPlanMode ? { nonPlanMode: parentBinding.nonPlanMode } : {}),
+          })
+          emitSessionBound(sid)
+        })()
+          .catch((err) => {
+            console.warn(
+              `[agy.tui.server] session/fork failed for ${sid}: ${err instanceof Error ? err.message : String(err)}`,
+            )
+          })
+          .finally(() => {
+            if (inFlightForksBySession.get(sid) === job) {
+              inFlightForksBySession.delete(sid)
+            }
+          })
+
+        inFlightForksBySession.set(sid, job)
+        return job
+      }
+
       const sdk = createAgyProviderSdk({
         client,
         sessionMap,
         workspaceDir: defaultDir,
         traffic,
+        awaitPendingFork: async (sid) => {
+          await inFlightForksBySession.get(sid)?.catch(() => {})
+        },
         isSubagentSession: async (sessionID) => {
           const info = await interactionHost.getSession(sessionID).catch(() => undefined)
-          return Boolean(info?.parentID)
+          return Boolean(info?.parentID) && !info?.fork
         },
         handleInteraction: (args) =>
           handleAgyInteraction({
@@ -613,27 +697,160 @@ export default Plugin.define({
         return providerReg.dispose()
       })
 
-      // Forward OpenCode turn interrupts immediately to the active provider stream & `agy acp`
-      // (`session/cancel` + cancelling any open permission request) instead of waiting for lazy stream GC.
+      const recordSteeredText = (sid: string, text: string) => {
+        const key = text.trim()
+        if (!key) return
+        const list = steeredTextsBySession.get(sid) ?? []
+        list.push(key)
+        if (list.length > 20) list.shift()
+        steeredTextsBySession.set(sid, list)
+      }
+
+      const consumeSteeredText = (sid: string, text: string): boolean => {
+        const key = text.trim()
+        if (!key) return false
+        const list = steeredTextsBySession.get(sid)
+        if (!list || list.length === 0) return false
+        const idx = list.indexOf(key)
+        if (idx < 0) return false
+        list.splice(idx, 1)
+        if (list.length === 0) steeredTextsBySession.delete(sid)
+        return true
+      }
+
+      const tryLiveSteer = async (input: {
+        sessionID: string
+        messageID?: string
+        text: string
+        files?: ReadonlyArray<{
+          uri?: string
+          data?: string
+          mime?: string
+          name?: string
+          source?: { type: "inline" } | { type: "uri"; uri: string }
+        }>
+        delivery?: string
+        metadata?: Record<string, unknown>
+      }): Promise<boolean> => {
+        const sid = input.sessionID.trim()
+        if (!sid || !sdk.isTurnActive(sid)) return false
+        if (input.delivery && input.delivery !== "steer") return false
+        const meta = input.metadata
+        if (meta && (meta.agySync || meta.agyHistoryReplay || meta.agySteered)) return false
+        const msgId = (input.messageID || "").trim()
+        if (msgId && (steeredMessageIds.has(msgId) || steeredPromptInFlight.has(msgId))) {
+          return steeredMessageIds.has(msgId)
+        }
+
+        const bound = sessionMap.getBySession(sid)
+        if (!bound?.cascadeId || typeof client.steerSession !== "function") return false
+
+        const built = await buildAcpPromptBlocksFromFiles(input.text, input.files)
+        if (built.blocks.length === 0) return false
+
+        if (msgId) steeredPromptInFlight.add(msgId)
+        try {
+          const res = await traffic.runWithSession(sid, () =>
+            client.steerSession!({
+              cascadeId: bound.cascadeId,
+              text: built.text,
+              promptBlocks: built.blocks,
+            }),
+          )
+          if (!res.steered) return false
+
+          if (msgId) {
+            steeredMessageIds.add(msgId)
+            if (steeredMessageIds.size > 200) {
+              const first = steeredMessageIds.values().next().value
+              if (first) steeredMessageIds.delete(first)
+            }
+          }
+          recordSteeredText(sid, built.text)
+          traffic.recordAiSdkInteraction({
+            modelId: AGY_DEFAULT_MODEL_ID,
+            sessionID: sid,
+            cascadeId: bound.cascadeId,
+            phase: "resolved",
+            interactionType: "steer",
+            title: "Steered active agy turn",
+            summary: `steer · "${built.text.slice(0, 48)}"`,
+          })
+          return true
+        } catch (err) {
+          console.warn(
+            `[agy.tui.server] live steer failed for ${sid}: ${err instanceof Error ? err.message : String(err)}`,
+          )
+          return false
+        } finally {
+          if (msgId) steeredPromptInFlight.delete(msgId)
+        }
+      }
+
+      // Forward OpenCode turn interrupts, forks, and mid-turn steering events immediately to `agy acp`.
       if (typeof ctx.event?.subscribe === "function") {
-        const interruptSubAbort = new AbortController()
-        cleanups.push(() => interruptSubAbort.abort())
+        const eventSubAbort = new AbortController()
+        cleanups.push(() => eventSubAbort.abort())
         void (async () => {
           try {
             const stream = ctx.event.subscribe({
-              types: ["session.execution.interrupted"],
-              signal: interruptSubAbort.signal,
+              types: ["session.execution.interrupted", "session.forked", "session.inbox.enqueued"],
+              signal: eventSubAbort.signal,
             })
             for await (const event of stream) {
-              if (interruptSubAbort.signal.aborted) break
-              if (event.type !== "session.execution.interrupted") continue
-              const sid = String((event.data as { sessionID?: unknown } | undefined)?.sessionID || "")
-              if (!sid) continue
-              const abortedActive = sdk.abortSessionTurn(sid)
-              const bound = sessionMap.getBySession(sid)
-              if (!abortedActive && bound?.cascadeId) {
-                const stopCall = () => void client.stopCascade(bound.cascadeId).catch(() => {})
-                traffic.runWithSession(sid, stopCall)
+              if (eventSubAbort.signal.aborted) break
+              const eventLocDir = (event as { location?: { directory?: string } }).location?.directory
+              if (eventLocDir && canonicalizePath(eventLocDir) !== defaultDir) continue
+              if (event.type === "session.execution.interrupted") {
+                const sid = String((event.data as { sessionID?: unknown } | undefined)?.sessionID || "")
+                if (!sid) continue
+                const abortedActive = sdk.abortSessionTurn(sid)
+                const bound = sessionMap.getBySession(sid)
+                if (!abortedActive && bound?.cascadeId) {
+                  const stopCall = () => void client.stopCascade(bound.cascadeId).catch(() => {})
+                  traffic.runWithSession(sid, stopCall)
+                }
+              } else if (event.type === "session.forked") {
+                const data = event.data as { sessionID?: unknown; parentID?: unknown } | undefined
+                const sid = String(data?.sessionID || "")
+                const parentSid = String(data?.parentID || "")
+                if (sid) {
+                  void ensureForkBound(sid, parentSid || undefined)
+                }
+              } else if (event.type === "session.inbox.enqueued") {
+                const data = event.data as
+                  | {
+                      sessionID?: unknown
+                      inboxID?: unknown
+                      item?: {
+                        type?: string
+                        delivery?: string
+                        payload?: {
+                          text?: string
+                          files?: Array<{
+                            data?: string
+                            mime?: string
+                            name?: string
+                            source?: { type: "inline" } | { type: "uri"; uri: string }
+                          }>
+                          metadata?: Record<string, unknown>
+                        }
+                      }
+                    }
+                  | undefined
+                const sid = String(data?.sessionID || "")
+                const inboxID = String(data?.inboxID || "")
+                const item = data?.item
+                if (sid && item?.type === "user" && item.delivery === "steer") {
+                  void tryLiveSteer({
+                    sessionID: sid,
+                    messageID: inboxID || undefined,
+                    text: String(item.payload?.text || ""),
+                    files: item.payload?.files,
+                    delivery: item.delivery,
+                    metadata: item.payload?.metadata,
+                  })
+                }
               }
             }
           } catch {
@@ -642,7 +859,36 @@ export default Plugin.define({
         })()
       }
 
-      // ---------- 2. Session hooks (`context`, `model.request`, `title`, `compaction`) ----------
+      // ---------- 2. Session hooks (`fork`, `prompt`, `context`, `model.request`, `title`, `compaction`) ----------
+      const forkHook = await ctx.session.hook("fork", async (event) => {
+        const sid = String(event.sessionID || "")
+        if (sid) {
+          await ensureForkBound(sid)
+        }
+      })
+      cleanups.push(() => forkHook.dispose())
+
+      const promptHook = await ctx.session.hook("prompt", async (event) => {
+        const sid = String(event.sessionID || "")
+        if (!sid) return
+        const steered = await tryLiveSteer({
+          sessionID: sid,
+          messageID: String(event.messageID || ""),
+          text: String(event.prompt?.text || ""),
+          files: event.prompt?.files as Array<{
+            uri?: string
+            name?: string
+            source?: { type: "inline" } | { type: "uri"; uri: string }
+          }> | undefined,
+          delivery: event.delivery,
+          metadata: event.metadata,
+        })
+        if (steered) {
+          event.metadata = { ...(event.metadata ?? {}), agySteered: true }
+        }
+      })
+      cleanups.push(() => promptHook.dispose())
+
       const contextHook = await ctx.session.hook(
         "context",
         (event) => {
@@ -651,6 +897,10 @@ export default Plugin.define({
           event.system.length = 0
           event.tools = {}
           const sid = String(event.sessionID)
+          pendingIosSync.delete(sid)
+          pendingHistoryReplay.delete(sid)
+          pendingSteered.delete(sid)
+
           let lastAssistantIndex = -1
           for (let i = event.messages.length - 1; i >= 0; i--) {
             if (event.messages[i]?.role === "assistant") {
@@ -661,13 +911,39 @@ export default Plugin.define({
           const trailingUsers = event.messages
             .slice(lastAssistantIndex + 1)
             .filter((msg) => msg.role === "user")
+
+          if (trailingUsers.length === 0) return
+
           if (
-            trailingUsers.length > 0 &&
+            trailingUsers.every((msg) =>
+              Boolean(msg.metadata && (msg.metadata as Record<string, unknown>).agyHistoryReplay),
+            )
+          ) {
+            pendingHistoryReplay.add(sid)
+            return
+          }
+          if (
             trailingUsers.every((msg) => Boolean(msg.metadata && (msg.metadata as Record<string, unknown>).agySync))
           ) {
             pendingIosSync.add(sid)
-          } else {
-            pendingIosSync.delete(sid)
+            return
+          }
+          if (
+            trailingUsers.every((msg) => {
+              const meta = msg.metadata as Record<string, unknown> | undefined
+              if (meta?.agySteered) return true
+              const textParts = Array.isArray(msg.content)
+                ? msg.content
+                    .filter((p): p is { type: "text"; text: string } => Boolean(p && p.type === "text" && typeof p.text === "string"))
+                    .map((p) => p.text)
+                    .join("\n\n")
+                : typeof msg.content === "string"
+                  ? msg.content
+                  : ""
+              return consumeSteeredText(sid, textParts)
+            })
+          ) {
+            pendingSteered.add(sid)
           }
         },
         { providerID },
@@ -688,8 +964,14 @@ export default Plugin.define({
           if (event.model.variant) {
             event.headers["x-agy-mode-variant"] = String(event.model.variant)
           }
-          if (event.kind === "primary" && pendingIosSync.delete(sid)) {
-            event.headers["x-agy-sync"] = "1"
+          if (event.kind === "primary") {
+            if (pendingHistoryReplay.delete(sid)) {
+              event.headers["x-agy-replay"] = "1"
+            } else if (pendingIosSync.delete(sid)) {
+              event.headers["x-agy-sync"] = "1"
+            } else if (pendingSteered.delete(sid)) {
+              event.headers["x-agy-steered"] = "1"
+            }
           }
         },
         { providerID },
@@ -820,7 +1102,41 @@ export default Plugin.define({
           },
         })
       })
-      cleanups.push(() => commandReg.dispose())
+      cleanups.push(() => {
+        commandTransformReady = false
+        return commandReg.dispose()
+      })
+      commandTransformReady = true
+
+      // Dynamically reload OpenCode `/agy:*` commands whenever `agy acp` emits live
+      // `available_commands_update` (built-in commands + all installed user skills).
+      const syncLiveSlashCommands = (cmds: SlashCommand[]) => {
+        if (!Array.isArray(cmds) || cmds.length === 0) return
+        gatewaySlashCommands = cmds
+        if (!commandTransformReady) return
+        if (commandReloadInFlight) {
+          commandReloadQueued = true
+          return
+        }
+        commandReloadInFlight = true
+        void ctx.command
+          .reload()
+          .catch(() => {})
+          .finally(() => {
+            commandReloadInFlight = false
+            if (commandReloadQueued) {
+              commandReloadQueued = false
+              void ctx.command.reload().catch(() => {})
+            }
+          })
+      }
+
+      if (typeof client.onCommandsChanged === "function") {
+        const unsubCommands = client.onCommandsChanged((cmds) => {
+          syncLiveSlashCommands(cmds)
+        })
+        cleanups.push(unsubCommands)
+      }
 
       // ---------- 4. Server <-> TUI RPC contract ----------
       registration = await ctx.rpc.register(AgyRpc, {
@@ -1169,6 +1485,17 @@ export default Plugin.define({
                   resume: true,
                 })
                 .catch(() => {})
+            } else if (snap.messages.length > 0) {
+              // Option A fallback: zero-LLM read-only recap of prior turns + Context meter hydration.
+              void ctx.session
+                .synthetic({
+                  sessionID: sessionID as never,
+                  text: "[Attached Antigravity session history]",
+                  description: `Loaded ${snap.totalMessages || snap.messages.length} prior messages from agy`,
+                  metadata: { agyHistoryReplay: true },
+                  resume: true,
+                })
+                .catch(() => {})
             }
 
             const out: RpcAttachNativeResponse = {
@@ -1178,6 +1505,215 @@ export default Plugin.define({
               title,
               resolvedStatus: snap.resolvedStatus,
               stepCount: snap.totalSteps,
+            }
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async sessionHistoryPrepare(input, rpcCtx) {
+          const req = (input || {}) as {
+            cascadeId: string
+            workspaceDir?: string
+            model?: string
+            limit?: number
+          }
+          try {
+            const cascadeId = req.cascadeId.trim()
+            if (!cascadeId) {
+              return rpcCtx.error("invalid_input", "cascadeId is required", { code: "invalid_input" })
+            }
+            const targetDir = resolveDir(req.workspaceDir)
+            const modelId = req.model?.trim() || AGY_DEFAULT_MODEL_ID
+
+            // Reuse existing live OpenCode session if already bound
+            const existing = sessionMap.getByCascade(cascadeId)
+            if (existing) {
+              const existingSession = await ctx.session
+                .get({ sessionID: existing.sessionID as never })
+                .catch(() => undefined)
+              if (existingSession) {
+                const currentModel = (existingSession as { model?: { providerID?: string } }).model
+                if (currentModel?.providerID !== AGY_PROVIDER_ID) {
+                  await ctx.session
+                    .switchModel({
+                      sessionID: existing.sessionID as never,
+                      model: { providerID: AGY_PROVIDER_ID, id: modelId } as never,
+                    })
+                    .catch(() => {})
+                }
+                const out: RpcHistoryPrepareResponse = {
+                  cascadeId,
+                  existingSessionID: existing.sessionID,
+                  workspaceDir: targetDir,
+                  title: existing.title || `agy ${cascadeId.slice(0, 8)}`,
+                  mode: normalizeAcpMode(existing.mode) || "default",
+                  modelId,
+                  resolvedStatus: "IDLE",
+                  totalSteps: existing.lastStepCount ?? 0,
+                  totalMessages: existing.lastMessageCount ?? 0,
+                  isBusy: false,
+                  hasPendingInteraction: false,
+                  messages: [],
+                }
+                return out
+              }
+              sessionMap.unbind(existing.sessionID)
+            }
+
+            const limit = typeof req.limit === "number" && req.limit > 0 ? Math.min(200, Math.round(req.limit)) : 100
+            const snap = await client.getMessages(cascadeId, { limit, cwd: targetDir })
+            if (snap.trajectoryId) trajectoryIdByCascade.set(cascadeId, snap.trajectoryId)
+
+            const attachMaxTokens =
+              typeof snap.contextMeter?.maxTokens === "number" && snap.contextMeter.maxTokens > 0
+                ? snap.contextMeter.maxTokens
+                : 0
+            if (attachMaxTokens > 0) {
+              syncObservedContextLimit(modelId, attachMaxTokens)
+              if (snap.currentModelId) syncObservedContextLimit(snap.currentModelId, attachMaxTokens)
+            }
+
+            const title =
+              snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled"
+                ? snap.title
+                : `agy ${cascadeId.slice(0, 8)}`
+            const mode = normalizeAcpMode(snap.currentModeId) || "default"
+            const tokens = mapContextMeterToOpenCodeTokens(snap.contextMeter)
+
+            const historyMessages: RpcHistoryMessage[] = []
+            let toolSeq = 0
+            for (const m of snap.messages || []) {
+              if (m.type === "user") {
+                const text = String(m.text || m.content || "").trim()
+                if (text) historyMessages.push({ id: m.id, type: "user", text })
+              } else if (m.type === "thinking") {
+                const thinking = String(m.thinking || m.text || "").trim()
+                if (thinking) historyMessages.push({ id: m.id, type: "thinking", thinking })
+              } else if (m.type === "tools") {
+                const tools: RpcHistoryToolItem[] = []
+                if (Array.isArray(m.toolDetails) && m.toolDetails.length > 0) {
+                  for (const rawDetail of m.toolDetails) {
+                    const mapped = mapAgyToolDetail(rawDetail)
+                    tools.push({
+                      callId: `agy-hist-tool-${++toolSeq}`,
+                      toolName: mapped.toolName,
+                      title: mapped.title,
+                      inputJson: JSON.stringify(mapped.input),
+                      resultText: mapped.resultText,
+                      ...(mapped.isError ? { isError: true } : {}),
+                    })
+                  }
+                } else {
+                  const summary = String(m.focusText || m.text || (m.toolNames || []).join(", ") || "tools")
+                  tools.push({
+                    callId: `agy-hist-tool-${++toolSeq}`,
+                    toolName: "agy_tools",
+                    title: summary.slice(0, 80),
+                    inputJson: JSON.stringify({ tools: m.toolNames ?? [] }),
+                    resultText: summary,
+                  })
+                }
+                if (tools.length > 0) historyMessages.push({ id: m.id, type: "tools", tools })
+              } else if (m.type === "step_plan" && Array.isArray(m.stepPlan?.items) && m.stepPlan.items.length > 0) {
+                const summary = m.stepPlan.items
+                  .map((i) => `[${i.status === "done" || i.status === "completed" ? "x" : i.status === "in_progress" ? "~" : " "}] ${i.text || i.title || ""}`)
+                  .join("\n")
+                historyMessages.push({ id: m.id, type: "step_plan", planSummary: summary })
+              } else if (m.type === "error") {
+                const text = String(m.text || "").trim()
+                if (text) historyMessages.push({ id: m.id, type: "error", text })
+              } else {
+                const text = String(m.text || m.content || "").trim()
+                const thinking = typeof m.thinking === "string" && m.thinking.trim() ? m.thinking.trim() : undefined
+                if (text || thinking) {
+                  historyMessages.push({
+                    id: m.id,
+                    type: "agent",
+                    ...(text ? { text } : {}),
+                    ...(thinking ? { thinking } : {}),
+                  })
+                }
+              }
+            }
+
+            const out: RpcHistoryPrepareResponse = {
+              cascadeId,
+              workspaceDir: targetDir,
+              title,
+              mode,
+              modelId,
+              resolvedStatus: snap.resolvedStatus,
+              totalSteps: snap.totalSteps,
+              totalMessages: snap.totalMessages,
+              isBusy: Boolean(snap.isBusy),
+              hasPendingInteraction: Boolean(snap.pendingInteraction),
+              ...(tokens ? { tokens } : {}),
+              messages: historyMessages,
+            }
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async sessionBindImported(input, rpcCtx) {
+          const req = input as {
+            sessionID: string
+            cascadeId: string
+            workspaceDir?: string
+            title?: string
+            mode?: string
+            lastStepCount?: number
+            lastMessageCount?: number
+            isBusy?: boolean
+            hasPendingInteraction?: boolean
+            resolvedStatus?: "RUNNING" | "ACTION" | "ERROR" | "IDLE"
+          }
+          try {
+            const sessionID = req.sessionID.trim()
+            const cascadeId = req.cascadeId.trim()
+            if (!sessionID || !cascadeId) {
+              return rpcCtx.error("invalid_input", "sessionID and cascadeId are required", { code: "invalid_input" })
+            }
+            const targetDir = resolveDir(req.workspaceDir)
+            const mode = normalizeAcpMode(req.mode) || "default"
+            const title = req.title?.trim() || `agy ${cascadeId.slice(0, 8)}`
+            const snap = client.getCachedSnapshot(cascadeId)
+
+            sessionMap.bind(sessionID, {
+              cascadeId,
+              trajectoryId: snap?.trajectoryId || trajectoryIdByCascade.get(cascadeId) || cascadeId,
+              workspaceDir: targetDir,
+              title,
+              mode,
+              ...(mode !== "plan" ? { nonPlanMode: mode } : {}),
+              ...(typeof req.lastStepCount === "number" ? { lastStepCount: req.lastStepCount } : {}),
+              ...(typeof req.lastMessageCount === "number" ? { lastMessageCount: req.lastMessageCount } : {}),
+            })
+            emitSessionBound(sessionID)
+
+            if (req.isBusy || req.hasPendingInteraction) {
+              void ctx.session
+                .synthetic({
+                  sessionID: sessionID as never,
+                  text: "[Attached live Antigravity session]",
+                  description: `Streaming live agy cascade ${cascadeId.slice(0, 8)}`,
+                  metadata: { agySync: true },
+                  resume: true,
+                })
+                .catch(() => {})
+            }
+
+            const out: RpcBindImportedResponse = {
+              sessionID,
+              cascadeId,
+              title,
+              ...(req.resolvedStatus ? { resolvedStatus: req.resolvedStatus } : {}),
+              ...(typeof req.lastStepCount === "number" ? { stepCount: req.lastStepCount } : {}),
             }
             return out
           } catch (err) {

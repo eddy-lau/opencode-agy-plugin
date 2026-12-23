@@ -53,9 +53,9 @@ Under Google Antigravity's published Terms of Service, FAQ, and ACP documentatio
 
 #### `opencode-agy-plugin` (This Repository)
 Acts strictly as a native OpenCode V2 display and user-input frontend for `agy acp`:
-- **Official interfaces only:** `src/acp/` is a pure-ESM zero-dependency JSON-RPC 2.0 client over `stdio` driving unmodified `agy acp`, plus official `agy models` and `agy conversations clean --yes <id>`.
-- **Zero prompt/tool hijacking:** Registers `agy/*` with `capabilities: { tools: false }` (`src/index.ts`), clears `event.system.length = 0` and `event.tools = {}` in the `context` hook, and drops synthetic `<system-reminder>`-only turns (`src/provider.ts`).
-- **No raw inference or external loops:** Explicitly rejects direct/unannotated `doGenerate()` calls and OpenCode child subagent (`parentID`) loops (`src/provider.ts`).
+- **Official interfaces only:** `src/acp/` is a pure-ESM zero-dependency JSON-RPC 2.0 client over `stdio` driving unmodified `agy acp` (advertising only `clientCapabilities.elicitation.form` — intentionally omitting `fs` and `terminal`), plus official `agy models`, `agy usage --json`, and `agy conversations clean --yes <id>`.
+- **Zero prompt/tool hijacking:** Registers `agy/*` with `capabilities: { tools: false, input: ["text", "image", "audio", "pdf"] }` (`src/index.ts`), clears `event.system.length = 0` and `event.tools = {}` in the `context` hook, and drops synthetic `<system-reminder>`-only turns (`src/provider.ts`).
+- **No raw inference or external loops:** Explicitly rejects direct/unannotated `doGenerate()` calls and OpenCode child subagent (`parentID` without `fork`) loops (`src/provider.ts`).
 - **Read-only compaction & interactive approvals:** OpenCode's `compaction` hook performs only a read-only `contextMeter` sync (`buildReadOnlyCompactionResult`) and never autonomously sends `/compact`. All `session/request_permission` and `elicitation/create` prompts route interactively to the user (`src/interactions.ts`, `src/tui.tsx`) with zero client-side auto-approval; Google's official `--dangerously-skip-permissions` startup flag is strictly opt-in.
 
 #### Official & Generic Thin ACP Clients
@@ -100,8 +100,8 @@ Acts strictly as a native OpenCode V2 display and user-input frontend for `agy a
 
 Beyond strict compliance, `opencode-agy-plugin` combines capabilities not jointly present in other OpenCode plugins:
 
-1. **100% Native OpenCode V2 Session UX (`src/provider.ts`, `src/tui.tsx`):** Streams `agy` thinking, tool calls (mapped to native `read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent` widgets), markdown replies, and live context-window usage directly inside OpenCode's built-in session view (preserving native Herdr tracking).
-2. **Native ACP Session & Mode Parity:** `/agy` attaches/resumes saved `agy` conversations (`session/list` + `session/load`); `Shift+Tab`, `Ctrl+T`, and `/agy-mode` maintain a 1-to-1 bijection with all four official `agy acp` modes (`default`, `accept-edits`, `auto`, `plan`).
+1. **100% Native OpenCode V2 Session UX (`src/provider.ts`, `src/tui.tsx`):** Forwards multimodal attachments (images, audio, PDFs, embedded resources), streams `agy` thinking, tool calls with inline unified edit diffs and command/tool outputs (mapped to native `read`, `edit`, `shell`, `grep`, `webfetch`, `todowrite`, `subagent` widgets), markdown replies, live context-window usage, live mid-turn steering, and sidebar account quota bars directly inside OpenCode's built-in session view (preserving native Herdr tracking).
+2. **Native ACP Session, History, Command & Mode Parity:** `/agy` attaches/resumes saved `agy` conversations (`session/list` + `session/load`) importing prior turns natively via `experimental.session.import` (with zero-LLM recap fallback); native `/fork` invokes ACP `session/fork`; live `available_commands_update` reloads all built-in ACP commands and installed skills under `/agy:*`; and `Shift+Tab`, `Ctrl+T`, and `/agy-mode` maintain a 1-to-1 bijection with all four official `agy acp` modes (`default`, `accept-edits`, `auto`, `plan`).
 3. **Interactive Approval Resilience & Observability:** Routes `session/request_permission` and `elicitation/create` through OpenCode's native `question` UI with a `session.composer.top` fallback banner + `/agy-approve`, opt-in official `--dangerously-skip-permissions`, and a live redacted `/agy-traffic` ACP wire inspector.
 
 ---

@@ -10,7 +10,14 @@ const DEFAULT_SLASH_COMMANDS = [
   { name: "grill-me", title: "/grill-me", description: "Interactive design review before implementing", kind: "system" },
   { name: "boost", title: "/boost", description: "Deep thinking and thorough verification mode", kind: "system" },
   { name: "schedule", title: "/schedule", description: "Run an instruction on a schedule or timer", kind: "system" },
+  { name: "browser", title: "/browser", description: "Invoke a browser agent for web tasks", kind: "system" },
+  { name: "teamwork", title: "/teamwork", description: "Invoke a team of agents to tackle large projects", kind: "system" },
+  { name: "learn", title: "/learn", description: "Capture reusable skills or rules from recent work", kind: "system" },
+  { name: "btw", title: "/btw", description: "Ask a side question without derailing the current task", kind: "system" },
+  { name: "usage", title: "/usage", description: "View session token usage and account quota", kind: "system" },
 ];
+
+const MAX_TOOL_OUTPUT_CHARS = 16_384;
 
 function extractTextFromContent(content) {
   if (!content) return "";
@@ -21,6 +28,23 @@ function extractTextFromContent(content) {
   if (typeof content === "object") {
     if (content.type === "text" && typeof content.text === "string") return content.text;
     if (content.type === "content" && content.content) return extractTextFromContent(content.content);
+    if (content.type === "image") {
+      const mime = content.mimeType ? String(content.mimeType) : "image";
+      return `[Image: ${mime}]`;
+    }
+    if (content.type === "audio") {
+      const mime = content.mimeType ? String(content.mimeType) : "audio";
+      return `[Audio: ${mime}]`;
+    }
+    if (content.type === "resource" && content.resource && typeof content.resource === "object") {
+      const uri = content.resource.uri ? String(content.resource.uri) : "";
+      const label = uri ? basenameFromUri(uri) || uri : content.resource.mimeType || "resource";
+      return `[Resource: ${label}]`;
+    }
+    if (content.type === "resource_link") {
+      const label = content.name || (content.uri ? basenameFromUri(String(content.uri)) : "") || "resource";
+      return `[Link: ${label}]`;
+    }
     if (content.type === "diff") {
       const p = content.path ? path.basename(String(content.path)) : "file";
       return `diff ${p}`;
@@ -28,6 +52,72 @@ function extractTextFromContent(content) {
     if (typeof content.text === "string") return content.text;
   }
   return "";
+}
+
+function summarizePromptBlocks(blocks) {
+  const texts = [];
+  const mediaLabels = [];
+  const imageUrls = [];
+
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text" && typeof b.text === "string") {
+      if (b.text) texts.push(b.text);
+    } else if (b.type === "image") {
+      const mime = String(b.mimeType || "image");
+      mediaLabels.push(`[Image: ${mime}]`);
+      imageUrls.push(typeof b.uri === "string" && b.uri ? b.uri : `inline:${mime}`);
+    } else if (b.type === "audio") {
+      mediaLabels.push(`[Audio: ${String(b.mimeType || "audio")}]`);
+    } else if (b.type === "resource" && b.resource && typeof b.resource === "object") {
+      const uri = typeof b.resource.uri === "string" ? b.resource.uri : "";
+      const label = uri ? basenameFromUri(uri) || uri : String(b.resource.mimeType || "file");
+      mediaLabels.push(`[Attached: ${label}]`);
+    } else if (b.type === "resource_link") {
+      const label =
+        (typeof b.name === "string" && b.name) ||
+        (typeof b.uri === "string" ? basenameFromUri(b.uri) || b.uri : "file");
+      mediaLabels.push(`[Attached: ${label}]`);
+    }
+  }
+
+  const textBody = texts.join("\n\n").trim();
+  const display =
+    textBody && mediaLabels.length > 0
+      ? `${textBody}\n${mediaLabels.join(" ")}`
+      : textBody || mediaLabels.join(" ");
+  return { display, imageUrls };
+}
+
+function extractRawOutputText(rawOutput) {
+  if (rawOutput === null || rawOutput === undefined) return "";
+  if (typeof rawOutput === "string") return rawOutput;
+  if (typeof rawOutput === "object") {
+    const parts = [];
+    if (typeof rawOutput.stdout === "string" && rawOutput.stdout.trim()) parts.push(rawOutput.stdout);
+    if (typeof rawOutput.stderr === "string" && rawOutput.stderr.trim()) parts.push(rawOutput.stderr);
+    if (parts.length > 0) return parts.join("\n");
+    for (const key of ["output", "text", "content", "result", "message"]) {
+      if (typeof rawOutput[key] === "string" && rawOutput[key].trim()) {
+        return rawOutput[key];
+      }
+    }
+  }
+  return "";
+}
+
+function appendBoundedOutput(existing, incoming, maxChars = MAX_TOOL_OUTPUT_CHARS) {
+  const clean = redactText(String(incoming || "")).trimEnd();
+  if (!clean) return existing;
+  if (!existing) {
+    return clean.length > maxChars ? `${clean.slice(0, maxChars)}\n… (truncated)` : clean;
+  }
+  if (existing === clean || existing.endsWith(clean)) return existing;
+  if (clean.startsWith(existing)) {
+    return clean.length > maxChars ? `${clean.slice(0, maxChars)}\n… (truncated)` : clean;
+  }
+  const combined = `${existing}\n${clean}`;
+  return combined.length > maxChars ? `${combined.slice(0, maxChars)}\n… (truncated)` : combined;
 }
 
 function extractFileInfoFromTool(update) {
@@ -231,21 +321,56 @@ function mapAcpElicitationToInteraction(sessionId, rpcRequestId, stepIndex, para
   const schema = params?.requestedSchema || {};
   const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {};
   const questions = [];
+  const fieldSpecs = [];
 
   for (const [fieldName, fieldSpec] of Object.entries(props)) {
     const spec = fieldSpec && typeof fieldSpec === "object" ? fieldSpec : {};
+    const fieldType = String(spec.type || "string").toLowerCase();
+    const oneOf = Array.isArray(spec.oneOf) ? spec.oneOf : [];
     const enumVals = Array.isArray(spec.enum) ? spec.enum : [];
-    questions.push({
-      fieldName,
-      question: String(spec.description || spec.title || fieldName),
-      isMultiSelect: false,
-      hasWriteIn: enumVals.length === 0,
-      options: enumVals.map((val) => ({
+    const enumNames = Array.isArray(spec.enumNames) ? spec.enumNames : [];
+
+    let options = [];
+    if (oneOf.length > 0) {
+      options = oneOf
+        .filter((item) => item && typeof item === "object" && item.const !== undefined)
+        .map((item) => ({
+          id: String(item.const),
+          text: String(item.title || item.const),
+          isDeny: false,
+          scope: 0,
+        }));
+    } else if (enumVals.length > 0) {
+      options = enumVals.map((val, idx) => ({
         id: String(val),
-        text: String(val),
+        text: String(enumNames[idx] || val),
         isDeny: false,
         scope: 0,
-      })),
+      }));
+    } else if (fieldType === "boolean") {
+      options = [
+        { id: "true", text: "Yes", isDeny: false, scope: 0 },
+        { id: "false", text: "No", isDeny: false, scope: 0 },
+      ];
+    }
+
+    const defaultOptionId =
+      spec.default !== undefined && spec.default !== null ? String(spec.default) : undefined;
+
+    questions.push({
+      fieldName,
+      fieldType,
+      question: String(spec.description || spec.title || fieldName),
+      isMultiSelect: false,
+      hasWriteIn: options.length === 0,
+      ...(defaultOptionId ? { defaultOptionId } : {}),
+      options,
+    });
+    fieldSpecs.push({
+      name: fieldName,
+      type: fieldType,
+      ...(enumVals.length > 0 ? { enumValues: enumVals } : {}),
+      ...(oneOf.length > 0 ? { oneOfValues: oneOf.map((o) => o?.const).filter((v) => v !== undefined) } : {}),
     });
   }
 
@@ -268,6 +393,7 @@ function mapAcpElicitationToInteraction(sessionId, rpcRequestId, stepIndex, para
     ...normalized,
     rpcRequestId,
     elicitationFields: questions.map((q) => q.fieldName),
+    elicitationFieldSpecs: fieldSpecs,
     key: `acp_elicit:${sessionId}:${String(rpcRequestId)}`,
   };
 }
@@ -294,7 +420,28 @@ export class AcpSessionStore {
     /** @type {Array<{ name: string, title: string, description: string, kind: string }>} */
     this.availableCommands = [...DEFAULT_SLASH_COMMANDS];
     this.hasLiveCommands = false;
+    this._commandsSignature = this._computeCommandsSignature(this.availableCommands);
+    /** @type {Set<(commands: Array<{ name: string, title: string, description: string, kind: string }>) => void>} */
+    this.commandListeners = new Set();
     this.tier = null;
+  }
+
+  _computeCommandsSignature(commands) {
+    return (Array.isArray(commands) ? commands : [])
+      .map((c) => `${c.name}\u0000${c.description || ""}`)
+      .join("\n");
+  }
+
+  /**
+   * Subscribes to live ACP `available_commands_update` catalog changes.
+   *
+   * @param {(commands: Array<{ name: string, title: string, description: string, kind: string }>) => void} listener
+   */
+  onCommandsChanged(listener) {
+    this.commandListeners.add(listener);
+    return () => {
+      this.commandListeners.delete(listener);
+    };
   }
 
   /**
@@ -467,9 +614,11 @@ export class AcpSessionStore {
     return sess;
   }
 
-  recordUserPrompt(sessionId, text) {
+  recordUserPrompt(sessionId, text, promptBlocks = null) {
     const sess = this.ensureSession(sessionId);
-    const clean = String(text || "");
+    const blockSummary = Array.isArray(promptBlocks) && promptBlocks.length > 0 ? summarizePromptBlocks(promptBlocks) : null;
+    const clean = String(text || blockSummary?.display || "");
+    const imageUrls = blockSummary?.imageUrls || [];
     sess.lastError = null;
     sess.activePromptCount += 1;
     sess.isBusy = true;
@@ -477,7 +626,7 @@ export class AcpSessionStore {
     sess.activeMsgType = null;
     sess.activeMsgId = null;
 
-    if (clean) {
+    if (clean || imageUrls.length > 0) {
       const msgId = `user-${++sess.seqCounter}`;
       sess.stepCounter += 1;
       sess.lastOptimisticUserText = clean;
@@ -488,7 +637,7 @@ export class AcpSessionStore {
         text: clean,
         content: clean,
         modelName: null,
-        imageUrls: [],
+        imageUrls,
         slashCommands: extractSlashCommandMeta(clean),
       });
     }
@@ -575,7 +724,7 @@ export class AcpSessionStore {
     if (kind === "available_commands_update") {
       const list = Array.isArray(update.availableCommands) ? update.availableCommands : [];
       if (list.length > 0) {
-        this.availableCommands = list
+        const nextCommands = list
           .filter((c) => c && typeof c.name === "string" && c.name.trim())
           .map((c) => {
             const name = String(c.name).trim().replace(/^\/+/, "");
@@ -586,7 +735,21 @@ export class AcpSessionStore {
               kind: "system",
             };
           });
-        this.hasLiveCommands = true;
+        if (nextCommands.length > 0) {
+          this.availableCommands = nextCommands;
+          this.hasLiveCommands = true;
+          const nextSig = this._computeCommandsSignature(nextCommands);
+          if (nextSig !== this._commandsSignature) {
+            this._commandsSignature = nextSig;
+            for (const fn of [...this.commandListeners]) {
+              try {
+                fn([...nextCommands]);
+              } catch {
+                // isolate listener errors
+              }
+            }
+          }
+        }
       }
       return;
     }
@@ -811,6 +974,8 @@ export class AcpSessionStore {
         endLine: fileInfo.endLine,
         startedAt: Date.now(),
         duration: undefined,
+        outputText: "",
+        diffsByPath: new Map(),
       };
       sess.toolCallsById.set(toolCallId, record);
     } else {
@@ -831,6 +996,41 @@ export class AcpSessionStore {
       if (fileInfo.fileName) record.fileName = fileInfo.fileName;
       if (fileInfo.startLine !== undefined) record.startLine = fileInfo.startLine;
       if (fileInfo.endLine !== undefined) record.endLine = fileInfo.endLine;
+    }
+
+    // Parse ACP tool call content blocks (`diff`, `content`/`text`) and fallback `rawOutput`.
+    const contentItems = Array.isArray(update.content) ? update.content : [];
+    let sawContentText = false;
+    for (const item of contentItems) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "diff") {
+        const diffPath = typeof item.path === "string" ? item.path.trim() : record.fileName || "file";
+        const oldText = typeof item.oldText === "string" ? item.oldText : null;
+        const newText = typeof item.newText === "string" ? item.newText : "";
+        record.diffsByPath.set(diffPath, { path: diffPath, oldText, newText });
+        if (!record.fileUri && diffPath && path.isAbsolute(diffPath)) {
+          record.fileUri = pathToFileURL(diffPath).href;
+        }
+        if (!record.fileName && diffPath) {
+          record.fileName = path.basename(diffPath);
+        }
+      } else if (item.type === "content" && item.content) {
+        const chunk = extractTextFromContent(item.content);
+        if (chunk) {
+          sawContentText = true;
+          record.outputText = appendBoundedOutput(record.outputText, chunk);
+        }
+      } else if (item.type === "text" && typeof item.text === "string" && item.text) {
+        sawContentText = true;
+        record.outputText = appendBoundedOutput(record.outputText, item.text);
+      }
+    }
+
+    if (!sawContentText && update.rawOutput !== undefined && update.rawOutput !== null) {
+      const rawText = extractRawOutputText(update.rawOutput);
+      if (rawText) {
+        record.outputText = appendBoundedOutput(record.outputText, rawText);
+      }
     }
 
     // Attach to existing tools message if this tool call was already placed, or if tail is a tools message
@@ -875,6 +1075,7 @@ export class AcpSessionStore {
       const td = sess.toolCallsById.get(id);
       if (!td) continue;
       names.push(td.name);
+      const diffs = td.diffsByPath && td.diffsByPath.size > 0 ? [...td.diffsByPath.values()] : undefined;
       details.push({
         toolCallId: td.toolCallId,
         stepIndex: td.stepIndex,
@@ -887,6 +1088,8 @@ export class AcpSessionStore {
         ...(td.startLine !== undefined ? { startLine: td.startLine } : {}),
         ...(td.endLine !== undefined ? { endLine: td.endLine } : {}),
         ...(td.duration !== undefined ? { duration: td.duration } : {}),
+        ...(td.outputText ? { output: td.outputText } : {}),
+        ...(diffs ? { diffs } : {}),
       });
     }
     msg.toolDetails = details;

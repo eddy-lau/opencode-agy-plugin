@@ -6,6 +6,7 @@ import {
 } from "../src/gateway.ts"
 import { registerLiveAgySdk } from "../src/index.ts"
 import type { AgyProviderSdk } from "../src/provider.ts"
+import { buildOpenCodeImportPayload } from "../src/ui/history-import.ts"
 
 describe("opencode-agy-plugin server DTO sanitization", () => {
   test("sanitizeStatusForRpc normalizes gateway status and counts", () => {
@@ -157,6 +158,10 @@ describe("registerLiveAgySdk", () => {
           calls.push(`abort:${tag}:${sid}`)
           return true
         },
+        isTurnActive: (sid) => {
+          calls.push(`active:${tag}:${sid}`)
+          return tag === "v2"
+        },
       }
     }
 
@@ -174,11 +179,13 @@ describe("registerLiveAgySdk", () => {
       await cachedModel.doStream({ prompt: [], headers: { "x-agy-workspace": "/tmp/reload-test-ws" } } as any)
       await reg1.proxy.languageModel("gemini-4-neon-high").doGenerate({ prompt: [], headers: {} } as any)
       reg1.proxy.abortSessionTurn("ses_1")
+      expect(reg1.proxy.isTurnActive("ses_1")).toBe(true)
       expect(calls).toEqual([
         "stream:v1:default",
         "stream:v2:default",
         "generate:v2:gemini-4-neon-high",
         "abort:v2:ses_1",
+        "active:v2:ses_1",
       ])
 
       // Overlapping unregister of v1 must NOT evict v2
@@ -188,5 +195,81 @@ describe("registerLiveAgySdk", () => {
     } finally {
       reg2.unregister()
     }
+  })
+})
+
+describe("buildOpenCodeImportPayload (Option B native history import)", () => {
+  test("converts prepared agy history into schema-valid OpenCode Session.Info + User/Assistant/Idle messages", () => {
+    const payload = buildOpenCodeImportPayload(
+      {
+        cascadeId: "cas-imp-1234",
+        workspaceDir: "/tmp/repo",
+        title: "Refactor auth",
+        mode: "accept-edits",
+        modelId: "default",
+        resolvedStatus: "IDLE",
+        totalSteps: 5,
+        totalMessages: 4,
+        isBusy: false,
+        hasPendingInteraction: false,
+        tokens: { input: 42_000, output: 1_200, reasoning: 300, cache: { read: 38_000, write: 0 } },
+        messages: [
+          { id: "u1", type: "user", text: "Check auth.ts" },
+          { id: "th1", type: "thinking", thinking: "Inspecting auth module" },
+          {
+            id: "tl1",
+            type: "tools",
+            tools: [
+              {
+                callId: "agy-hist-tool-1",
+                toolName: "read",
+                title: "Read auth.ts",
+                inputJson: JSON.stringify({ path: "/tmp/repo/auth.ts" }),
+                resultText: "Read auth.ts (12ms)\n\nexport const ok = true",
+              },
+            ],
+          },
+          { id: "a1", type: "agent", text: "Everything in `auth.ts` looks good." },
+          { id: "u2", type: "user", text: "Thanks!" },
+          { id: "a2", type: "agent", text: "You're welcome!" },
+        ],
+      },
+      { projectID: "proj_123", nowMs: 1_760_000_000_000 },
+    )
+
+    expect(payload.info.id.startsWith("ses_")).toBe(true)
+    expect(payload.info.projectID).toBe("proj_123")
+    expect(payload.info.agent).toBe("build")
+    expect(payload.info.model).toEqual({ providerID: "agy", id: "default", variant: "accept-edits" })
+    expect(payload.info.tokens.input).toBe(42_000)
+    expect(payload.info.metadata).toEqual({ agySessionId: "cas-imp-1234" })
+
+    // Messages: User1 -> Assistant1 (reasoning + tool + text) -> User2 -> Assistant2 (text + tokens) -> Idle
+    expect(payload.messages).toHaveLength(5)
+    expect(payload.messages[0]).toMatchObject({ type: "user", text: "Check auth.ts" })
+    expect(String(payload.messages[0]!.id).startsWith("msg_")).toBe(true)
+
+    const a1 = payload.messages[1] as any
+    expect(a1.type).toBe("assistant")
+    expect(a1.content).toHaveLength(3)
+    expect(a1.content[0]).toMatchObject({ type: "reasoning", text: "Inspecting auth module" })
+    expect(a1.content[1]).toMatchObject({
+      type: "tool",
+      name: "read",
+      executed: true,
+      state: {
+        status: "completed",
+        input: { path: "/tmp/repo/auth.ts" },
+        content: [{ type: "text", text: "Read auth.ts (12ms)\n\nexport const ok = true" }],
+      },
+    })
+    expect(a1.content[2]).toMatchObject({ type: "text", text: "Everything in `auth.ts` looks good." })
+    expect(a1.tokens).toBeUndefined()
+
+    const a2 = payload.messages[3] as any
+    expect(a2.type).toBe("assistant")
+    expect(a2.tokens).toEqual({ input: 42_000, output: 1_200, reasoning: 300, cache: { read: 38_000, write: 0 } })
+
+    expect(payload.messages[4]).toMatchObject({ type: "idle", outcome: "succeeded" })
   })
 })

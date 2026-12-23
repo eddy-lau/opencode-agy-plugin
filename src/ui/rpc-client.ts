@@ -4,7 +4,9 @@ import type { usePlugin } from "@opencode/plugin/tui"
 import {
   AgyRpc,
   type RpcAttachNativeResponse,
+  type RpcBindImportedResponse,
   type RpcGatewayStatus,
+  type RpcHistoryPrepareResponse,
   type RpcModelsResponse,
   type RpcModesResponse,
   type RpcPendingInteraction,
@@ -78,6 +80,24 @@ export interface TypedAgyRpcClient {
     workspaceDir?: string
     model?: string
   }): Promise<RpcAttachNativeResponse>
+  sessionHistoryPrepare(input: {
+    cascadeId: string
+    workspaceDir?: string
+    model?: string
+    limit?: number
+  }): Promise<RpcHistoryPrepareResponse>
+  sessionBindImported(input: {
+    sessionID: string
+    cascadeId: string
+    workspaceDir?: string
+    title?: string
+    mode?: string
+    lastStepCount?: number
+    lastMessageCount?: number
+    isBusy?: boolean
+    hasPendingInteraction?: boolean
+    resolvedStatus?: "RUNNING" | "ACTION" | "ERROR" | "IDLE"
+  }): Promise<RpcBindImportedResponse>
   sessionBindingGet(input?: { sessionID?: string }): Promise<RpcSessionBindingState>
   skipPermissionsSet(input: { enabled: boolean }): Promise<{ skipPermissions: boolean; restarted: boolean }>
   trafficList(input?: {
@@ -168,6 +188,10 @@ export function createTypedAgyRpc(
       raw.slashCommandsList(input, opts()) as Promise<{ commands: RpcSlashCommand[] }>,
     sessionAttachNative: (input = {}) =>
       raw.sessionAttachNative(input, opts()) as Promise<RpcAttachNativeResponse>,
+    sessionHistoryPrepare: (input) =>
+      raw.sessionHistoryPrepare(input, opts()) as Promise<RpcHistoryPrepareResponse>,
+    sessionBindImported: (input) =>
+      raw.sessionBindImported(input, opts()) as Promise<RpcBindImportedResponse>,
     sessionBindingGet: (input = {}) =>
       raw.sessionBindingGet(input, opts()) as Promise<RpcSessionBindingState>,
     skipPermissionsSet: (input) =>

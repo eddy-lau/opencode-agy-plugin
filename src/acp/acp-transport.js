@@ -263,7 +263,13 @@ export class AcpTransport {
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: {},
+        // Advertise structured form elicitation only; intentionally omit `fs` and `terminal`
+        // so Antigravity (`agy`) retains 100% tool execution ownership (strict UI-only boundary).
+        clientCapabilities: {
+          elicitation: {
+            form: {},
+          },
+        },
         clientInfo: {
           name: this.clientName,
           version: this.clientVersion,

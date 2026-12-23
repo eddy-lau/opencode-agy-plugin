@@ -135,6 +135,7 @@ export function normalizePendingInteraction(raw, fallbackTrajectoryId = "") {
   const questions = Array.isArray(raw.questions)
     ? raw.questions.map((q) => ({
         ...(q?.fieldName ? { fieldName: String(q.fieldName) } : {}),
+        ...(q?.fieldType ? { fieldType: String(q.fieldType) } : {}),
         question: String(q?.question ?? q?.prompt ?? q?.title ?? ""),
         isMultiSelect: Boolean(q?.isMultiSelect),
         hasWriteIn: Boolean(q?.hasWriteIn ?? q?.allowCustom),
@@ -170,6 +171,7 @@ export function normalizePendingInteraction(raw, fallbackTrajectoryId = "") {
     ...(raw.toolCallId ? { toolCallId: String(raw.toolCallId) } : {}),
     ...(raw.toolName ? { toolName: String(raw.toolName) } : {}),
     ...(Array.isArray(raw.elicitationFields) ? { elicitationFields: raw.elicitationFields } : {}),
+    ...(Array.isArray(raw.elicitationFieldSpecs) ? { elicitationFieldSpecs: raw.elicitationFieldSpecs } : {}),
     options,
     questions,
   };
@@ -755,4 +757,186 @@ export function normalizeSessionSummary(raw) {
     workspaceUris: cwd ? [`file://${encodeURI(cwd)}`] : [],
     paths: cwd ? [cwd] : [],
   };
+}
+
+function splitDiffLines(text) {
+  if (!text) return [];
+  const normalized = String(text).replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+/**
+ * Computes a compact unified diff between `oldText` and `newText` without external dependencies.
+ * Gracefully degrades to a bounded hunk summary on very large changed blocks so latency stays tiny.
+ *
+ * @param {string} filePath
+ * @param {string | null | undefined} oldText
+ * @param {string | null | undefined} newText
+ * @param {{ contextLines?: number, maxOutputLines?: number }} [opts]
+ */
+export function formatUnifiedDiff(filePath, oldText, newText, opts = {}) {
+  const contextLines = Math.max(0, Math.min(8, Number.isFinite(opts.contextLines) ? opts.contextLines : 3));
+  const maxOutputLines = Math.max(20, Math.min(500, Number.isFinite(opts.maxOutputLines) ? opts.maxOutputLines : 120));
+  const label = String(filePath || "file").trim().replace(/^\/+/, "") || "file";
+
+  const isNewFile = oldText === null || oldText === undefined;
+  const oldLines = isNewFile ? [] : splitDiffLines(oldText);
+  const newLines = splitDiffLines(newText ?? "");
+
+  if (!isNewFile && oldLines.length === newLines.length && oldLines.every((l, i) => l === newLines[i])) {
+    return "";
+  }
+
+  const out = [
+    `--- ${isNewFile ? "/dev/null" : `a/${label}`}`,
+    `+++ b/${label}`,
+  ];
+
+  // Trim identical prefix & suffix before computing line edits
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const midOld = oldLines.slice(prefix, oldLines.length - suffix);
+  const midNew = newLines.slice(prefix, newLines.length - suffix);
+
+  /** @type {Array<{ type: " " | "-" | "+", line: string, oldIdx: number, newIdx: number }>} */
+  const ops = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: " ", line: oldLines[i], oldIdx: i + 1, newIdx: i + 1 });
+  }
+
+  const MAX_LCS_CELLS = 200_000;
+  if (midOld.length === 0) {
+    for (let j = 0; j < midNew.length; j++) {
+      ops.push({ type: "+", line: midNew[j], oldIdx: prefix + 1, newIdx: prefix + j + 1 });
+    }
+  } else if (midNew.length === 0) {
+    for (let i = 0; i < midOld.length; i++) {
+      ops.push({ type: "-", line: midOld[i], oldIdx: prefix + i + 1, newIdx: prefix + 1 });
+    }
+  } else if (midOld.length * midNew.length <= MAX_LCS_CELLS) {
+    const m = midOld.length;
+    const n = midNew.length;
+    const dp = new Int32Array((m + 1) * (n + 1));
+    const stride = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      const row = i * stride;
+      const nextRow = (i + 1) * stride;
+      for (let j = n - 1; j >= 0; j--) {
+        if (midOld[i] === midNew[j]) {
+          dp[row + j] = dp[nextRow + j + 1] + 1;
+        } else {
+          const down = dp[nextRow + j];
+          const right = dp[row + j + 1];
+          dp[row + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        ops.push({ type: " ", line: midOld[i], oldIdx: prefix + i + 1, newIdx: prefix + j + 1 });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        ops.push({ type: "-", line: midOld[i], oldIdx: prefix + i + 1, newIdx: prefix + j + 1 });
+        i += 1;
+      } else {
+        ops.push({ type: "+", line: midNew[j], oldIdx: prefix + i + 1, newIdx: prefix + j + 1 });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "-", line: midOld[i], oldIdx: prefix + i + 1, newIdx: prefix + j + 1 });
+      i += 1;
+    }
+    while (j < n) {
+      ops.push({ type: "+", line: midNew[j], oldIdx: prefix + i + 1, newIdx: prefix + j + 1 });
+      j += 1;
+    }
+  } else {
+    // Fast bounded fallback for huge changed sections
+    for (let i = 0; i < midOld.length; i++) {
+      ops.push({ type: "-", line: midOld[i], oldIdx: prefix + i + 1, newIdx: prefix + 1 });
+    }
+    for (let j = 0; j < midNew.length; j++) {
+      ops.push({ type: "+", line: midNew[j], oldIdx: prefix + midOld.length + 1, newIdx: prefix + j + 1 });
+    }
+  }
+
+  for (let k = 0; k < suffix; k++) {
+    const oi = oldLines.length - suffix + k;
+    const ni = newLines.length - suffix + k;
+    ops.push({ type: " ", line: oldLines[oi], oldIdx: oi + 1, newIdx: ni + 1 });
+  }
+
+  // Group changed operations into unified hunks with `contextLines` surrounding context
+  const changeIndices = [];
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (ops[idx].type !== " ") changeIndices.push(idx);
+  }
+  if (changeIndices.length === 0) return "";
+
+  /** @type {Array<[number, number]>} */
+  const ranges = [];
+  let rStart = Math.max(0, changeIndices[0] - contextLines);
+  let rEnd = Math.min(ops.length - 1, changeIndices[0] + contextLines);
+  for (let c = 1; c < changeIndices.length; c++) {
+    const nextStart = Math.max(0, changeIndices[c] - contextLines);
+    const nextEnd = Math.min(ops.length - 1, changeIndices[c] + contextLines);
+    if (nextStart <= rEnd + 1) {
+      rEnd = Math.max(rEnd, nextEnd);
+    } else {
+      ranges.push([rStart, rEnd]);
+      rStart = nextStart;
+      rEnd = nextEnd;
+    }
+  }
+  ranges.push([rStart, rEnd]);
+
+  let truncated = false;
+  let remainingLines = 0;
+  for (const [start, end] of ranges) {
+    const slice = ops.slice(start, end + 1);
+    const oldCount = slice.filter((o) => o.type !== "+").length;
+    const newCount = slice.filter((o) => o.type !== "-").length;
+    const oldStart = oldCount === 0 ? Math.max(0, (slice[0]?.oldIdx ?? 1) - 1) : slice.find((o) => o.type !== "+")?.oldIdx ?? 1;
+    const newStart = newCount === 0 ? Math.max(0, (slice[0]?.newIdx ?? 1) - 1) : slice.find((o) => o.type !== "-")?.newIdx ?? 1;
+
+    if (out.length >= maxOutputLines) {
+      truncated = true;
+      remainingLines += slice.length + 1;
+      continue;
+    }
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (const op of slice) {
+      if (out.length >= maxOutputLines) {
+        truncated = true;
+        remainingLines += 1;
+        continue;
+      }
+      out.push(`${op.type}${op.line}`);
+    }
+  }
+
+  if (truncated) {
+    out.push(`... (${remainingLines} more diff line${remainingLines === 1 ? "" : "s"} omitted)`);
+  }
+  return out.join("\n");
 }

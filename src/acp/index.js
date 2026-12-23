@@ -6,6 +6,7 @@ export {
   INTERACTION_TYPES,
   canonicalizePromptSlash,
   formatAge,
+  formatUnifiedDiff,
   interactionDedupKey,
   isActionableInteraction,
   mergeIncrementalMessages,

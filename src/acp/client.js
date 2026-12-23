@@ -60,6 +60,8 @@ export function createAcpClient(options = {}) {
   const inFlightLoads = new Map();
   /** @type {Map<string, string>} */
   const knownCwdBySession = new Map();
+  /** @type {Map<string, string>} */
+  const knownTitleBySession = new Map();
   /** @type {Map<string, Set<Promise<any>>>} */
   const activeTurnPromisesBySession = new Map();
   /** @type {Map<string, Promise<any>>} */
@@ -231,8 +233,9 @@ export function createAcpClient(options = {}) {
     }
 
     const targetCwd = resolveSessionCwd(cascadeId, cwd);
+    const knownTitle = knownTitleBySession.get(cascadeId);
     const loadPromise = (async () => {
-      store.beginSessionLoad(cascadeId, { cwd: targetCwd });
+      store.beginSessionLoad(cascadeId, { cwd: targetCwd, ...(knownTitle ? { title: knownTitle } : {}) });
       try {
         const res = await transport.request(
           "session/load",
@@ -257,12 +260,72 @@ export function createAcpClient(options = {}) {
     return loadPromise;
   }
 
+  function buildPromptContentBlocks(promptText, promptBlocks, slashMap) {
+    const rawBlocks = Array.isArray(promptBlocks) && promptBlocks.length > 0 ? promptBlocks : null;
+    if (rawBlocks) {
+      let slashInfo = { isSlash: false, commandName: null, text: "", display: "" };
+      let canonicalizedFirstText = false;
+      const out = rawBlocks.map((b) => {
+        if (!canonicalizedFirstText && b && typeof b === "object" && b.type === "text" && typeof b.text === "string") {
+          canonicalizedFirstText = true;
+          const built = canonicalizePromptSlash(b.text, slashMap);
+          slashInfo = built;
+          return { ...b, text: built.text };
+        }
+        return b;
+      });
+      return {
+        blocks: out,
+        text: slashInfo.text || String(promptText ?? ""),
+        isSlash: slashInfo.isSlash,
+        display: slashInfo.display || String(promptText ?? ""),
+      };
+    }
+
+    const built = canonicalizePromptSlash(String(promptText ?? ""), slashMap);
+    return {
+      blocks: built.text ? [{ type: "text", text: built.text }] : [],
+      text: built.text,
+      isSlash: built.isSlash,
+      display: built.display,
+    };
+  }
+
+  function coerceElicitationValue(rawVal, spec) {
+    const str = String(rawVal ?? "").trim();
+    const fieldType = String(spec?.type || "string").toLowerCase();
+    if (fieldType === "boolean") {
+      if (/^(true|yes|y|1)$/i.test(str)) return true;
+      if (/^(false|no|n|0)$/i.test(str)) return false;
+      return Boolean(str);
+    }
+    if (fieldType === "integer" || fieldType === "number") {
+      const n = Number(str);
+      if (Number.isFinite(n)) {
+        return fieldType === "integer" ? Math.trunc(n) : n;
+      }
+      return str;
+    }
+    const candidates = spec?.oneOfValues || spec?.enumValues;
+    if (Array.isArray(candidates)) {
+      const exact = candidates.find((v) => String(v) === str);
+      if (exact !== undefined) return exact;
+    }
+    return str;
+  }
+
   function startPromptTurn(
     cascadeId,
     promptText,
-    { allowRetryAfterCancel = false, allowRetryOnSteerUnlock = false } = {}
+    { allowRetryAfterCancel = false, allowRetryOnSteerUnlock = false, promptBlocks = null } = {}
   ) {
-    store.recordUserPrompt(cascadeId, promptText);
+    const blocks =
+      Array.isArray(promptBlocks) && promptBlocks.length > 0
+        ? promptBlocks
+        : promptText
+          ? [{ type: "text", text: String(promptText) }]
+          : [];
+    store.recordUserPrompt(cascadeId, promptText, blocks);
     let untrack = () => {};
 
     const sendRequest = () =>
@@ -270,7 +333,7 @@ export function createAcpClient(options = {}) {
         "session/prompt",
         {
           sessionId: cascadeId,
-          prompt: [{ type: "text", text: promptText }],
+          prompt: blocks,
         },
         { timeoutMs: null }
       );
@@ -400,6 +463,9 @@ export function createAcpClient(options = {}) {
       .filter((s) => s && typeof s.sessionId === "string" && s.sessionId.trim())
       .map((s) => {
         if (s.cwd) knownCwdBySession.set(s.sessionId, canonicalizePath(s.cwd));
+        if (typeof s.title === "string" && s.title.trim() && s.title.trim() !== "Untitled") {
+          knownTitleBySession.set(s.sessionId, s.title.trim());
+        }
         const existing = store.sessions.get(s.sessionId);
         if (existing) {
           if (s.cwd && !existing.cwd) existing.cwd = canonicalizePath(s.cwd);
@@ -576,7 +642,7 @@ export function createAcpClient(options = {}) {
     return res;
   }
 
-  async function createSession({ workspaceDir, prompt = "", model, mode, waitForCompletion = false } = {}) {
+  async function createSession({ workspaceDir, prompt = "", promptBlocks, model, mode, waitForCompletion = false } = {}) {
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
     } else if (settingsReloadPending && !hasAnyBusySession()) {
@@ -618,12 +684,16 @@ export function createAcpClient(options = {}) {
       }
     }
 
-    const slashMap = trimmedPrompt.startsWith("/") ? await getSlashCommandMap() : null;
-    const built = canonicalizePromptSlash(trimmedPrompt, slashMap);
+    const firstText =
+      Array.isArray(promptBlocks) && promptBlocks.length > 0
+        ? String(promptBlocks.find((b) => b && b.type === "text" && typeof b.text === "string")?.text || "").trim()
+        : trimmedPrompt;
+    const slashMap = firstText.startsWith("/") ? await getSlashCommandMap() : null;
+    const built = buildPromptContentBlocks(trimmedPrompt, promptBlocks, slashMap);
 
     let turnPromise = null;
-    if (built.text) {
-      turnPromise = startPromptTurn(sessionId, built.text);
+    if (built.blocks.length > 0) {
+      turnPromise = startPromptTurn(sessionId, built.text, { promptBlocks: built.blocks });
       if (waitForCompletion) {
         await turnPromise;
       }
@@ -642,7 +712,49 @@ export function createAcpClient(options = {}) {
     };
   }
 
-  async function sendMessage({ cascadeId, text, model, mode, cwd, waitForCompletion = false } = {}) {
+  async function forkSession({ cascadeId, cwd, cursorId } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    if (settingsReloadInFlight) {
+      await settingsReloadInFlight;
+    } else if (settingsReloadPending && !hasAnyBusySession()) {
+      await maybeReloadAfterSettingsUpdate();
+    }
+    const targetCwd = resolveSessionCwd(cascadeId, cwd);
+    const params = {
+      sessionId: cascadeId,
+      cwd: targetCwd,
+      mcpServers: [],
+      ...(cursorId ? { cursorId: String(cursorId) } : {}),
+    };
+    const forked = await transport.request("session/fork", params, { timeoutMs: 60_000 });
+    const newSessionId = String(forked?.sessionId || "").trim();
+    if (!newSessionId) {
+      throw new GatewayError("agy acp session/fork did not return a sessionId", { code: "rpc_error", cascadeId });
+    }
+    const parentSess = store.sessions.get(cascadeId);
+    knownCwdBySession.set(newSessionId, targetCwd);
+    store.applySessionCreated(
+      newSessionId,
+      {
+        cwd: targetCwd,
+        ...(parentSess?.title && parentSess.title !== "Untitled" ? { title: parentSess.title } : {}),
+      },
+      forked
+    );
+    const createdSess = store.sessions.get(newSessionId);
+    return {
+      cascadeId: newSessionId,
+      sourceCascadeId: cascadeId,
+      trajectoryId: newSessionId,
+      workspaceUri: toWorkspaceUri(targetCwd),
+      model: createdSess?.currentModelId || parentSess?.currentModelId || null,
+      mode: createdSess?.currentModeId || parentSess?.currentModeId || "default",
+    };
+  }
+
+  async function sendMessage({ cascadeId, text, promptBlocks, model, mode, cwd, waitForCompletion = false } = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
@@ -664,10 +776,17 @@ export function createAcpClient(options = {}) {
     }
 
     const rawText = String(text ?? "");
-    const slashMap = rawText.trim().startsWith("/") ? await getSlashCommandMap() : null;
-    const built = canonicalizePromptSlash(rawText, slashMap);
+    const firstText =
+      Array.isArray(promptBlocks) && promptBlocks.length > 0
+        ? String(promptBlocks.find((b) => b && b.type === "text" && typeof b.text === "string")?.text || "").trim()
+        : rawText.trim();
+    const slashMap = firstText.startsWith("/") ? await getSlashCommandMap() : null;
+    const built = buildPromptContentBlocks(rawText, promptBlocks, slashMap);
 
-    const turnPromise = startPromptTurn(cascadeId, built.text, { allowRetryAfterCancel: true });
+    const turnPromise = startPromptTurn(cascadeId, built.text, {
+      allowRetryAfterCancel: true,
+      promptBlocks: built.blocks,
+    });
     if (waitForCompletion) {
       await turnPromise;
     }
@@ -681,6 +800,38 @@ export function createAcpClient(options = {}) {
       display: built.display,
       items: [],
       clientMessageId: `acp-${Date.now().toString(36)}`,
+      turnPromise,
+    };
+  }
+
+  async function steerSession({ cascadeId, text = "", promptBlocks } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+    const sess = store.sessions.get(cascadeId);
+    if (!sess || !sess.isBusy) {
+      return { steered: false, reason: "idle" };
+    }
+    if (sess.pendingPermissions.length > 0) {
+      return { steered: false, reason: "waiting_permission" };
+    }
+
+    const rawText = String(text ?? "");
+    const firstText =
+      Array.isArray(promptBlocks) && promptBlocks.length > 0
+        ? String(promptBlocks.find((b) => b && b.type === "text" && typeof b.text === "string")?.text || "").trim()
+        : rawText.trim();
+    const slashMap = firstText.startsWith("/") ? await getSlashCommandMap() : null;
+    const built = buildPromptContentBlocks(rawText, promptBlocks, slashMap);
+    if (built.blocks.length === 0) {
+      return { steered: false, reason: "empty" };
+    }
+
+    const turnPromise = startPromptTurn(cascadeId, built.text, {
+      promptBlocks: built.blocks,
+    });
+    return {
+      steered: true,
       turnPromise,
     };
   }
@@ -708,10 +859,10 @@ export function createAcpClient(options = {}) {
     }
 
     if (pending.kind === "elicitation") {
-      if (skipped) {
+      if (skipped || allow === false) {
         transport.respondResult(
           pending.rpcRequestId,
-          { action: "cancel" },
+          { action: allow === false ? "decline" : "cancel" },
           { method: "elicitation/create", sessionId: cascadeId }
         );
         return { ok: true };
@@ -719,15 +870,18 @@ export function createAcpClient(options = {}) {
 
       const content = {};
       const fields = pending.interaction?.elicitationFields || [];
+      const fieldSpecs = pending.interaction?.elicitationFieldSpecs || [];
       if (Array.isArray(questionResponses) && fields.length > 0) {
         for (let i = 0; i < fields.length; i++) {
           const resp = questionResponses[i];
           if (!resp || resp.skipped) continue;
           const val = resp.writeInResponse || resp.selectedOptionIds?.[0] || "";
-          if (val) content[fields[i]] = val;
+          if (val !== "") {
+            content[fields[i]] = coerceElicitationValue(val, fieldSpecs[i]);
+          }
         }
       } else if (writeInResponse) {
-        content[fields[0] || "response"] = writeInResponse;
+        content[fields[0] || "response"] = coerceElicitationValue(writeInResponse, fieldSpecs[0]);
       }
 
       transport.respondResult(
@@ -907,12 +1061,17 @@ export function createAcpClient(options = {}) {
     }
 
     knownCwdBySession.delete(cascadeId);
+    knownTitleBySession.delete(cascadeId);
     store.markSessionDeleted(cascadeId, "deleted via agy conversations clean");
     return { cascadeId, deleted: true };
   }
 
   function subscribeSession(cascadeId, listener) {
     return store.subscribe(cascadeId, listener);
+  }
+
+  function onCommandsChanged(listener) {
+    return store.onCommandsChanged(listener);
   }
 
   function getCachedSnapshot(cascadeId, opts = {}) {
@@ -947,8 +1106,11 @@ export function createAcpClient(options = {}) {
     setConfigOption,
     getSlashCommands,
     getSlashCommandMap,
+    onCommandsChanged,
     createSession,
+    forkSession,
     sendMessage,
+    steerSession,
     submitInteraction,
     proceedPlan,
     stopCascade,

@@ -12,6 +12,7 @@ import {
   createGatewayClient,
   cwdMatchRank,
   cwdMatches,
+  formatUnifiedDiff,
   interactionDedupKey,
   mergeIncrementalMessages,
   normalizeMessagesPayload,
@@ -1111,5 +1112,394 @@ describe("official agy acp client & push watcher", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("initialize advertises clientCapabilities.elicitation.form only (omitting fs/terminal)", async () => {
+    let initParams = null;
+    const harness = createMockAcpHarness({
+      initialize: (params) => {
+        initParams = params;
+        return {
+          protocolVersion: 1,
+          agentInfo: { name: "Antigravity ACP Server", version: "1.6.2" },
+          agentCapabilities: { loadSession: true },
+        };
+      },
+    });
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    await client.getStatus();
+    expect(initParams?.clientCapabilities).toEqual({ elicitation: { form: {} } });
+    expect(initParams?.clientCapabilities).not.toHaveProperty("fs");
+    expect(initParams?.clientCapabilities).not.toHaveProperty("terminal");
+    await client.close();
+  });
+
+  test("sends multimodal promptBlocks (image, audio, embedded resources, resource_link) verbatim on session/prompt", async () => {
+    const receivedPrompts = [];
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-media-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": (params) => {
+        receivedPrompts.push(params.prompt);
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const blocks = [
+      { type: "text", text: "/PLAN inspect this" },
+      { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+      { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+      { type: "resource", resource: { uri: "file:///tmp/a.txt", mimeType: "text/plain", text: "hello" } },
+      { type: "resource_link", uri: "https://example.com/spec.pdf", name: "spec.pdf", mimeType: "application/pdf" },
+    ];
+    const created = await client.createSession({
+      workspaceDir: "/tmp",
+      prompt: "/PLAN inspect this",
+      promptBlocks: blocks,
+      waitForCompletion: true,
+    });
+    expect(created.isSlash).toBe(true);
+    expect(receivedPrompts).toHaveLength(1);
+    expect(receivedPrompts[0][0]).toEqual({ type: "text", text: "/plan inspect this" });
+    expect(receivedPrompts[0][1]).toEqual(blocks[1]);
+    expect(receivedPrompts[0][2]).toEqual(blocks[2]);
+    expect(receivedPrompts[0][3]).toEqual(blocks[3]);
+    expect(receivedPrompts[0][4]).toEqual(blocks[4]);
+
+    // Image-only turn (no text block)
+    await client.sendMessage({
+      cascadeId: created.cascadeId,
+      text: "",
+      promptBlocks: [{ type: "image", mimeType: "image/png", data: "AAAA" }],
+      waitForCompletion: true,
+    });
+    expect(receivedPrompts[1]).toEqual([{ type: "image", mimeType: "image/png", data: "AAAA" }]);
+    await client.close();
+  });
+
+  test("tool_call_update captures inline diffs, content text, and rawOutput fallback, and formatUnifiedDiff renders hunks", async () => {
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-diff-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": (params, { push }) => {
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-edit-1",
+              name: "edit_file",
+              kind: "edit",
+              status: "in_progress",
+              title: "Edit config.json",
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc-edit-1",
+              status: "completed",
+              content: [
+                {
+                  type: "diff",
+                  path: "/tmp/repo/config.json",
+                  oldText: '{\n  "debug": false\n}\n',
+                  newText: '{\n  "debug": true\n}\n',
+                },
+              ],
+            },
+          },
+        });
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-sh-1",
+              name: "run_command",
+              kind: "execute",
+              status: "completed",
+              title: "echo hello",
+              rawOutput: { stdout: "hello world\n", stderr: "" },
+            },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "edit and run", waitForCompletion: true });
+    const snap = client.getCachedSnapshot(created.cascadeId);
+    const toolsMsg = snap.messages.find((m) => m.type === "tools");
+    expect(toolsMsg.toolDetails).toHaveLength(2);
+    expect(toolsMsg.toolDetails[0].diffs).toEqual([
+      {
+        path: "/tmp/repo/config.json",
+        oldText: '{\n  "debug": false\n}\n',
+        newText: '{\n  "debug": true\n}\n',
+      },
+    ]);
+    expect(toolsMsg.toolDetails[1].output).toBe("hello world");
+
+    const unified = formatUnifiedDiff("config.json", '{\n  "debug": false\n}\n', '{\n  "debug": true\n}\n');
+    expect(unified).toContain("--- a/config.json");
+    expect(unified).toContain("+++ b/config.json");
+    expect(unified).toContain('-  "debug": false');
+    expect(unified).toContain('+  "debug": true');
+
+    const createdFileDiff = formatUnifiedDiff("new.txt", null, "line 1\nline 2\n");
+    expect(createdFileDiff).toContain("--- /dev/null");
+    expect(createdFileDiff).toContain("+line 1");
+
+    await client.close();
+  });
+
+  test("elicitation/create handles typed JSON Schema fields (boolean, integer, oneOf) and coerces responses", async () => {
+    const clientReplies = [];
+    let resolveTurn = null;
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-elicit-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": (_params, { push }) =>
+        new Promise((resolve) => {
+          resolveTurn = () => resolve({ stopReason: "end_turn" });
+          push({
+            jsonrpc: "2.0",
+            id: "elicit-1",
+            method: "elicitation/create",
+            params: {
+              sessionId: "sess-elicit-1",
+              message: "Configure deploy",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  confirm: { type: "boolean", description: "Proceed with deploy?" },
+                  replicas: { type: "integer", description: "Replica count" },
+                  region: {
+                    type: "string",
+                    oneOf: [
+                      { const: "us-east", title: "US East" },
+                      { const: "eu-west", title: "EU West" },
+                    ],
+                  },
+                },
+              },
+            },
+          });
+        }),
+      onClientResponse(msg) {
+        clientReplies.push(msg);
+        if (msg.id === "elicit-1" && resolveTurn) resolveTurn();
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "deploy" });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const snap = client.getCachedSnapshot(created.cascadeId);
+    expect(snap.pendingInteraction?.questions).toHaveLength(3);
+    expect(snap.pendingInteraction?.questions[0]?.options.map((o) => o.text)).toEqual(["Yes", "No"]);
+    expect(snap.pendingInteraction?.questions[2]?.options.map((o) => o.text)).toEqual(["US East", "EU West"]);
+
+    await client.submitInteraction({
+      cascadeId: created.cascadeId,
+      interaction: snap.pendingInteraction,
+      questionResponses: [
+        { selectedOptionIds: ["true"], writeInResponse: "", skipped: false },
+        { selectedOptionIds: [], writeInResponse: "3", skipped: false },
+        { selectedOptionIds: ["eu-west"], writeInResponse: "", skipped: false },
+      ],
+    });
+    await created.turnPromise;
+
+    expect(clientReplies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "elicit-1",
+        result: {
+          action: "accept",
+          content: {
+            confirm: true,
+            replicas: 3,
+            region: "eu-west",
+          },
+        },
+      },
+    ]);
+    await client.close();
+  });
+
+  test("available_commands_update fires onCommandsChanged only when catalog changes", async () => {
+    const received = [];
+    const harness = createMockAcpHarness({
+      "session/new": (_params, { push }) => {
+        const cmds = [
+          { name: "goal", description: "Goal mode" },
+          { name: "browser", description: "Browser agent" },
+          { name: "frontend-design", description: "Skill: frontend design" },
+        ];
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "sess-cmd-1",
+            update: { sessionUpdate: "available_commands_update", availableCommands: cmds },
+          },
+        });
+        // Duplicate update should not re-fire listener
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "sess-cmd-1",
+            update: { sessionUpdate: "available_commands_update", availableCommands: cmds },
+          },
+        });
+        return {
+          sessionId: "sess-cmd-1",
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const unsub = client.onCommandsChanged((cmds) => received.push(cmds.map((c) => c.name)));
+    await client.createSession({ workspaceDir: "/tmp" });
+    await new Promise((r) => setTimeout(r, 20));
+    unsub();
+
+    expect(received).toEqual([["goal", "browser", "frontend-design"]]);
+    await client.close();
+  });
+
+  test("forkSession calls official session/fork and registers the forked session cleanly", async () => {
+    const forkParams = [];
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-parent-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "accept-edits", availableModes: [] },
+      }),
+      "session/fork": (params) => {
+        forkParams.push(params);
+        return {
+          sessionId: "sess-forked-2",
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "accept-edits", availableModes: [] },
+        };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const parent = await client.createSession({ workspaceDir: "/tmp" });
+    const forked = await client.forkSession({ cascadeId: parent.cascadeId, cwd: "/tmp" });
+
+    expect(forkParams).toHaveLength(1);
+    expect(forkParams[0].sessionId).toBe("sess-parent-1");
+    expect(forkParams[0].mcpServers).toEqual([]);
+    expect(forked.cascadeId).toBe("sess-forked-2");
+    expect(forked.sourceCascadeId).toBe("sess-parent-1");
+    expect(forked.mode).toBe("accept-edits");
+    expect(client.getCachedSnapshot("sess-forked-2")?.cascadeId).toBe("sess-forked-2");
+    await client.close();
+  });
+
+  test("steerSession sends concurrent session/prompt when busy & unlocked, and refuses when idle or permission-blocked", async () => {
+    let resolveTurn1 = null;
+    let resolveSteer = null;
+    const promptsSeen = [];
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-live-steer-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": (params, { push }) => {
+        const text = params.prompt?.[0]?.text || "";
+        promptsSeen.push(text);
+        if (text === "long task") {
+          return new Promise((resolve) => {
+            resolveTurn1 = () => resolve({ stopReason: "end_turn" });
+          });
+        }
+        if (text === "focus on tests") {
+          return new Promise((resolve) => {
+            resolveSteer = () => resolve({ stopReason: "end_turn" });
+          });
+        }
+        if (text === "needs perm") {
+          return new Promise((resolve) => {
+            push({
+              jsonrpc: "2.0",
+              id: "perm-block-1",
+              method: "session/request_permission",
+              params: {
+                sessionId: "sess-live-steer-1",
+                toolCall: { toolCallId: "tc-p", name: "run_command", kind: "execute", title: "rm -rf" },
+                options: [
+                  { optionId: "allow", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny", name: "Deny", kind: "reject_once" },
+                ],
+              },
+            });
+            resolveTurn1 = () => resolve({ stopReason: "end_turn" });
+          });
+        }
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+
+    // 1. Idle -> refuses cleanly without sending RPC
+    expect(await client.steerSession({ cascadeId: created.cascadeId, text: "too early" })).toEqual({
+      steered: false,
+      reason: "idle",
+    });
+
+    // 2. Busy & unlocked -> steers live via concurrent session/prompt
+    const t1 = await client.sendMessage({ cascadeId: created.cascadeId, text: "long task" });
+    await new Promise((r) => setTimeout(r, 15));
+    const steered = await client.steerSession({ cascadeId: created.cascadeId, text: "focus on tests" });
+    expect(steered.steered).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(promptsSeen).toEqual(["long task", "focus on tests"]);
+    resolveTurn1();
+    resolveSteer();
+    await Promise.all([t1.turnPromise, steered.turnPromise]);
+
+    // 3. Busy & waiting on permission -> refuses cleanly to avoid -32603
+    const t2 = await client.sendMessage({ cascadeId: created.cascadeId, text: "needs perm" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await client.steerSession({ cascadeId: created.cascadeId, text: "blocked steer" })).toEqual({
+      steered: false,
+      reason: "waiting_permission",
+    });
+    resolveTurn1();
+    await t2.turnPromise;
+    await client.close();
   });
 });

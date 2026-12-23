@@ -63,9 +63,17 @@ function safeJson(value: unknown): string {
   }
 }
 
+function formatBinaryPlaceholder(kind: string, byteLen: number): string {
+  const kb = Math.max(1, Math.round(byteLen / 1024))
+  return `[base64 ${kind} · ~${kb} KB]`
+}
+
 function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   if (depth > 16) return "[max-depth]"
   if (value === null || value === undefined) return value
+  if (value instanceof Uint8Array) {
+    return formatBinaryPlaceholder("bytes", value.byteLength)
+  }
   if (typeof value === "string") return redactText(value)
   if (typeof value !== "object") return value
 
@@ -73,12 +81,24 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     return value.map((item) => sanitizeJsonValue(item, depth + 1))
   }
 
+  const rec = value as Record<string, unknown>
+  const recType = typeof rec.type === "string" ? rec.type : ""
+  const recMime = typeof rec.mimeType === "string" ? rec.mimeType : typeof rec.mediaType === "string" ? rec.mediaType : ""
   const out: Record<string, unknown> = {}
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, val] of Object.entries(rec)) {
     const lower = key.toLowerCase()
     if (lower === "accountemail") continue
     if (SENSITIVE_KEY_RE.test(key)) {
       out[key] = "[REDACTED]"
+      continue
+    }
+    if ((lower === "data" || lower === "blob") && typeof val === "string" && val.length > 512) {
+      const approxBytes = Math.floor((val.length * 3) / 4)
+      out[key] = formatBinaryPlaceholder(recMime || recType || lower, approxBytes)
+      continue
+    }
+    if (lower === "data" && val instanceof Uint8Array) {
+      out[key] = formatBinaryPlaceholder(recMime || recType || "bytes", val.byteLength)
       continue
     }
     out[key] = sanitizeJsonValue(val, depth + 1)
@@ -91,16 +111,15 @@ export function prepareTrafficPayload(
   opts: { maxChars?: number } = {},
 ): { payload: string; bytes: number; truncated: boolean } {
   const maxChars = opts.maxChars ?? TRAFFIC_MAX_PAYLOAD_CHARS
-  const rawStr = typeof raw === "string" ? raw : safeJson(raw)
-  const bytes = Buffer.byteLength(rawStr, "utf8")
-
-  if (!rawStr) {
+  if (raw === undefined || raw === null || raw === "") {
     return { payload: "", bytes: 0, truncated: false }
   }
 
   let parsed: unknown = undefined
   let isJson = false
+  let rawStr = ""
   if (typeof raw === "string") {
+    rawStr = raw
     const trimmed = raw.trim()
     if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
       try {
@@ -110,7 +129,7 @@ export function prepareTrafficPayload(
         isJson = false
       }
     }
-  } else if (raw !== undefined) {
+  } else {
     parsed = raw
     isJson = true
   }
@@ -118,6 +137,7 @@ export function prepareTrafficPayload(
   if (isJson) {
     const sanitized = sanitizeJsonValue(parsed)
     const compact = safeJson(sanitized)
+    const bytes = rawStr ? Buffer.byteLength(rawStr, "utf8") : Buffer.byteLength(compact, "utf8")
     if (compact.length <= maxChars) {
       return { payload: compact, bytes, truncated: false }
     }
@@ -134,6 +154,7 @@ export function prepareTrafficPayload(
     }
   }
 
+  const bytes = Buffer.byteLength(rawStr, "utf8")
   const redacted = redactText(rawStr)
   if (redacted.length <= maxChars) {
     return { payload: redacted, bytes, truncated: false }
@@ -150,12 +171,33 @@ function extractPromptPreview(params: unknown): string {
   const prompt = (params as Record<string, unknown>).prompt
   if (!Array.isArray(prompt)) return ""
   const texts: string[] = []
+  let images = 0
+  let audios = 0
+  let files = 0
   for (const item of prompt) {
-    if (item && typeof item === "object" && typeof (item as Record<string, unknown>).text === "string") {
-      texts.push(String((item as Record<string, unknown>).text))
+    if (!item || typeof item !== "object") continue
+    const rec = item as Record<string, unknown>
+    if (rec.type === "text" && typeof rec.text === "string") {
+      texts.push(rec.text)
+    } else if (rec.type === "image") {
+      images += 1
+    } else if (rec.type === "audio") {
+      audios += 1
+    } else if (rec.type === "resource" || rec.type === "resource_link") {
+      files += 1
+    } else if (typeof rec.text === "string") {
+      texts.push(rec.text)
     }
   }
-  return texts.join(" ").trim()
+  const text = texts.join(" ").trim()
+  const tags: string[] = []
+  if (images > 0) tags.push(`+${images} img`)
+  if (audios > 0) tags.push(`+${audios} audio`)
+  if (files > 0) tags.push(`+${files} file${files === 1 ? "" : "s"}`)
+  if (text && tags.length > 0) return `${oneLine(text, 38)} (${tags.join(", ")})`
+  if (text) return oneLine(text, 48)
+  if (tags.length > 0) return tags.join(", ")
+  return ""
 }
 
 function summarizeAcpEvent(event: AcpWireEvent): { target: string; summary: string; isNoise: boolean; isError: boolean } {
@@ -186,9 +228,11 @@ function summarizeAcpEvent(event: AcpWireEvent): { target: string; summary: stri
     const params = (event.params && typeof event.params === "object" ? event.params : {}) as Record<string, unknown>
     if (method === "session/prompt") {
       const preview = extractPromptPreview(params)
-      summary = preview ? `prompt · "${oneLine(preview, 48)}"` : "session/prompt"
+      summary = preview ? `prompt · "${preview}"` : "session/prompt"
     } else if (method === "session/new") {
       summary = `session/new · ${oneLine(String(params.cwd || ""), 42)}`
+    } else if (method === "session/fork") {
+      summary = `session/fork · ${String(params.sessionId || "").slice(0, 8)}`
     } else if (method === "session/load" || method === "session/resume") {
       summary = `${method} · ${String(params.sessionId || "").slice(0, 8)}`
     } else if (method === "session/set_model") {
@@ -218,7 +262,7 @@ function summarizeAcpEvent(event: AcpWireEvent): { target: string; summary: stri
     }
     const res = (event.result && typeof event.result === "object" ? event.result : {}) as Record<string, unknown>
     let detail = method
-    if (method === "session/new" && typeof res.sessionId === "string") {
+    if ((method === "session/new" || method === "session/fork") && typeof res.sessionId === "string") {
       detail = `session ${res.sessionId.slice(0, 8)}`
     } else if (method === "session/list" && Array.isArray(res.sessions)) {
       detail = `${res.sessions.length} session(s)`

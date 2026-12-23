@@ -22,9 +22,12 @@ import {
 import { resolveModelContextLimit } from "../src/index.ts"
 import {
   AGY_DEFAULT_MODEL_ID,
+  buildAcpPromptBlocksFromFiles,
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
   extractUserPrompt,
+  extractUserPromptPayload,
+  formatAttachedSessionRecap,
   mapAgyToolDetail,
   mapContextMeterToOpenCodeTokens,
   mapContextMeterUsage,
@@ -1613,5 +1616,262 @@ describe("AgyLanguageModel provider", () => {
 
     expect(stoppedCascades).toEqual(["cas-abort-1"])
     expect(parts.some((p) => p.type === "finish" && p.finishReason?.raw === "aborted")).toBe(true)
+  })
+
+  test("extractUserPromptPayload converts images, audio, text resources, PDFs, file URLs, and enforces limits", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-attach-test-"))
+    const txtPath = path.join(tmpDir, "notes.md")
+    fs.writeFileSync(txtPath, "# Notes\nHello!")
+    try {
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+      const payload = await extractUserPromptPayload([
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "<system-reminder>ignore</system-reminder>\nAnalyze these" },
+            { type: "file", data: pngBytes, mediaType: "image/png", filename: "shot.png" },
+            { type: "file", data: "data:audio/wav;base64,UklGRg==", mediaType: "audio/wav", filename: "clip.wav" },
+            { type: "file", data: new URL(`file://${txtPath}`), mediaType: "text/markdown", filename: "notes.md" },
+            { type: "file", data: "JVBERi0xLjQK", mediaType: "application/pdf", filename: "doc.pdf" },
+            { type: "file", data: new URL("https://example.com/ref.pdf"), mediaType: "application/pdf", filename: "ref.pdf" },
+          ],
+        },
+      ])
+
+      expect(payload.text).toBe("Analyze these")
+      expect(payload.blocks).toHaveLength(6)
+      expect(payload.blocks[0]).toEqual({ type: "text", text: "Analyze these" })
+      expect(payload.blocks[1]).toEqual({
+        type: "image",
+        mimeType: "image/png",
+        data: Buffer.from(pngBytes).toString("base64"),
+      })
+      expect(payload.blocks[2]).toEqual({
+        type: "audio",
+        mimeType: "audio/wav",
+        data: "UklGRg==",
+      })
+      expect(payload.blocks[3]).toEqual({
+        type: "resource",
+        resource: {
+          uri: `file://${txtPath}`,
+          mimeType: "text/markdown",
+          text: "# Notes\nHello!",
+        },
+      })
+      expect(payload.blocks[4]).toEqual({
+        type: "resource",
+        resource: {
+          uri: "file:///doc.pdf",
+          mimeType: "application/pdf",
+          blob: "JVBERi0xLjQK",
+        },
+      })
+      expect(payload.blocks[5]).toEqual({
+        type: "resource_link",
+        uri: "https://example.com/ref.pdf",
+        name: "ref.pdf",
+        mimeType: "application/pdf",
+      })
+
+      // Oversized attachment (>20 MiB) is gracefully omitted instead of overflowing stdio
+      const oversized = new Uint8Array(21 * 1024 * 1024)
+      const overPayload = await extractUserPromptPayload([
+        {
+          role: "user",
+          content: [{ type: "file", data: oversized, mediaType: "image/png", filename: "huge.png" }],
+        },
+      ])
+      expect(overPayload.blocks[0]).toEqual({
+        type: "text",
+        text: "[Attachment omitted: huge.png exceeds ACP inline media limit]",
+      })
+
+      // buildAcpPromptBlocksFromFiles helper for steering
+      const steerBlocks = await buildAcpPromptBlocksFromFiles("look at this", [
+        { data: "data:image/png;base64,AAAA", mime: "image/png", name: "a.png", source: { type: "inline" } },
+      ])
+      expect(steerBlocks.blocks).toEqual([
+        { type: "text", text: "look at this" },
+        { type: "image", mimeType: "image/png", data: "AAAA" },
+      ])
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test("mapAgyToolDetail includes unified diffs for edits and stdout output for shell commands", () => {
+    const editMapped = mapAgyToolDetail({
+      name: "edit_file",
+      kind: "edit",
+      status: "completed",
+      summary: "Edit app.ts",
+      duration: 45,
+      diffs: [{ path: "/repo/app.ts", oldText: "const a = 1\n", newText: "const a = 2\n" }],
+    })
+    expect(editMapped.toolName).toBe("edit")
+    expect(editMapped.input).toMatchObject({
+      path: "/repo/app.ts",
+      oldString: "const a = 1\n",
+      newString: "const a = 2\n",
+    })
+    expect(editMapped.resultText).toContain("--- a/repo/app.ts")
+    expect(editMapped.resultText).toContain("-const a = 1")
+    expect(editMapped.resultText).toContain("+const a = 2")
+
+    const shellMapped = mapAgyToolDetail({
+      name: "run_command",
+      kind: "execute",
+      status: "completed",
+      summary: "bun test",
+      duration: 120,
+      output: "76 pass\n0 fail",
+    })
+    expect(shellMapped.toolName).toBe("shell")
+    expect(shellMapped.resultText).toContain("bun test (120ms)")
+    expect(shellMapped.resultText).toContain("76 pass\n0 fail")
+  })
+
+  test("x-agy-replay streams zero-LLM read-only history recap and hydrates contextMeter without calling sendMessage", async () => {
+    const map = new SessionMap({ filePath: tempMapPath("history-replay") })
+    map.bind("ses_replay_1", {
+      cascadeId: "cas-replay-1234",
+      trajectoryId: "cas-replay-1234",
+      workspaceDir: "/tmp/repo",
+      title: "Prior work",
+      mode: "accept-edits",
+    })
+
+    const sendCalls: any[] = []
+    const observedLimits: Array<{ modelId: string; maxTokens: number }> = []
+    const snap = normalizeMessagesPayload({
+      cascadeId: "cas-replay-1234",
+      trajectoryId: "cas-replay-1234",
+      title: "Prior work",
+      status: "IDLE",
+      currentModeId: "accept-edits",
+      totalSteps: 4,
+      totalMessages: 3,
+      contextMeter: { usedTokens: 64_000, maxTokens: 512_000, cacheReadTokens: 50_000, outputTokens: 800 },
+      messages: [
+        { id: "u1", type: "user", text: "Fix bug" },
+        { id: "t1", type: "tools", toolCount: 1, toolNames: ["edit_file"], text: "edit_file: app.ts" },
+        { id: "a1", type: "agent", text: "Fixed the bug in app.ts." },
+      ],
+    })
+
+    const client = {
+      getCachedSnapshot: () => snap,
+      getMessages: async () => snap,
+      sendMessage: async (args: any) => {
+        sendCalls.push(args)
+        throw new Error("must not be called on replay")
+      },
+    } as unknown as GatewayClient
+
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      onContextMeterObserved: ({ modelId, maxTokens }) => observedLimits.push({ modelId, maxTokens }),
+    })
+
+    const { stream } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "[Attached Antigravity session history]" }] }],
+      headers: { "x-agy-session": "ses_replay_1", "x-agy-kind": "primary", "x-agy-replay": "1" },
+    })
+
+    const parts: LanguageModelV3StreamPart[] = []
+    const reader = stream.getReader()
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      parts.push(value)
+    }
+
+    expect(sendCalls).toHaveLength(0)
+    const text = parts
+      .filter((p): p is Extract<LanguageModelV3StreamPart, { type: "text-delta" }> => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("")
+    expect(text).toContain("Attached Antigravity session `cas-repl`")
+    expect(text).toContain("**You:** Fix bug")
+    expect(text).toContain("**Antigravity:** Fixed the bug in app.ts.")
+    expect(observedLimits).toEqual([{ modelId: "default", maxTokens: 512_000 }])
+    const finish = parts.find((p): p is Extract<LanguageModelV3StreamPart, { type: "finish" }> => p.type === "finish")
+    expect(finish?.finishReason.raw).toBe("history_replay")
+    expect(finish?.usage.inputTokens.total).toBe(64_000)
+
+    const recap = formatAttachedSessionRecap(snap)
+    expect(recap).toContain("_Tools (1): edit_file_")
+  })
+
+  test("x-agy-steered settles cleanly without re-sending prompt and awaitPendingFork resolves before turn lookup", async () => {
+    const map = new SessionMap({ filePath: tempMapPath("steer-fork") })
+    const sendCalls: any[] = []
+    let forkResolved = false
+    const snap = normalizeMessagesPayload({
+      cascadeId: "cas-forked-9999",
+      trajectoryId: "cas-forked-9999",
+      status: "IDLE",
+      messages: [],
+    })
+
+    const client = {
+      getCachedSnapshot: () => snap,
+      getMessages: async () => snap,
+      sendMessage: async (args: any) => {
+        sendCalls.push(args)
+        return {
+          cascadeId: args.cascadeId,
+          queued: false,
+          deliveryStrategy: null,
+          model: null,
+          isSlash: false,
+          display: args.text,
+          items: [],
+          clientMessageId: "c1",
+        }
+      },
+    } as unknown as GatewayClient
+
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      awaitPendingFork: async (sid) => {
+        await new Promise((r) => setTimeout(r, 15))
+        map.bind(sid, {
+          cascadeId: "cas-forked-9999",
+          trajectoryId: "cas-forked-9999",
+          workspaceDir: "/tmp/repo",
+        })
+        forkResolved = true
+      },
+    })
+
+    expect(sdk.isTurnActive("ses_steered")).toBe(false)
+    const { stream } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "already steered mid-turn" }] }],
+      headers: { "x-agy-session": "ses_steered", "x-agy-kind": "primary", "x-agy-steered": "1" },
+    })
+    const parts: LanguageModelV3StreamPart[] = []
+    const reader = stream.getReader()
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      parts.push(value)
+    }
+
+    expect(forkResolved).toBe(true)
+    expect(sendCalls).toHaveLength(0)
+    const steeredAck = parts
+      .filter((p): p is Extract<LanguageModelV3StreamPart, { type: "text-delta" }> => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("")
+    expect(steeredAck).toContain("Steered into the active Antigravity turn")
+    const finish = parts.find((p): p is Extract<LanguageModelV3StreamPart, { type: "finish" }> => p.type === "finish")
+    expect(finish?.finishReason.raw).toBe("steered_complete")
+    expect(sdk.isTurnActive("ses_steered")).toBe(false)
   })
 })

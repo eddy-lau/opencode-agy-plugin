@@ -1,8 +1,12 @@
+import fs from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import type {
   JSONValue,
   LanguageModelV3,
   LanguageModelV3CallOptions,
   LanguageModelV3Content,
+  LanguageModelV3FilePart,
   LanguageModelV3FinishReason,
   LanguageModelV3GenerateResult,
   LanguageModelV3Prompt,
@@ -14,7 +18,10 @@ import {
   canonicalizePath,
   createCascadeWatcher,
   fileUriToPath,
+  formatUnifiedDiff,
   isActionableInteraction,
+  type AcpPromptBlock,
+  type AcpToolDiff,
   type CascadeMessage,
   type CascadeWatcher,
   type GatewayClient,
@@ -148,6 +155,8 @@ export interface AgyToolDetailLike {
   fileName?: string
   startLine?: number
   endLine?: number
+  output?: string
+  diffs?: AcpToolDiff[]
 }
 
 export interface AgyProviderInteractionArgs {
@@ -194,8 +203,10 @@ export interface AgyProviderSdkOptions {
     cascadeId: string
     previousKey?: string
   }) => void
-  /** Returns true when `sessionID` is an OpenCode child/subagent session (`parentID` set). */
+  /** Returns true when `sessionID` is an OpenCode child/subagent session (`parentID` set and not a fork). */
   isSubagentSession?: (sessionID: string) => Promise<boolean>
+  /** Awaits any in-flight `session/fork` binding for `sessionID` before opening a turn. */
+  awaitPendingFork?: (sessionID: string) => Promise<void>
   createWatcherFn?: typeof createCascadeWatcher
   activePollMs?: number
   idlePollMs?: number
@@ -211,6 +222,7 @@ export interface AgyProviderSdk {
   languageModel(modelId: string): LanguageModelV3
   chat(modelId: string): LanguageModelV3
   abortSessionTurn(sessionID: string): boolean
+  isTurnActive(sessionID: string): boolean
 }
 
 interface TrackedAgyTool {
@@ -282,11 +294,349 @@ function stripSystemReminders(text: string): string {
   return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim()
 }
 
+const ACP_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024 // 20 MiB per attachment (per agy acp docs)
+const ACP_MAX_TOTAL_INLINE_BYTES = 30 * 1024 * 1024 // 30 MiB total inline media per prompt
+const MAX_TOOL_RESULT_OUTPUT_CHARS = 6_000
+
+const TEXT_MIME_EXACT = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/typescript",
+  "application/x-javascript",
+  "application/x-typescript",
+  "application/x-yaml",
+  "application/yaml",
+  "application/toml",
+  "application/x-sh",
+  "application/sql",
+  "application/graphql",
+])
+
+function isTextMimeType(mime: string): boolean {
+  const clean = mime.split(";")[0]!.trim().toLowerCase()
+  if (!clean) return false
+  if (clean.startsWith("text/")) return true
+  if (TEXT_MIME_EXACT.has(clean)) return true
+  if (clean.endsWith("+json") || clean.endsWith("+xml")) return true
+  return false
+}
+
+function guessMimeFromName(nameOrPath: string): string {
+  const ext = path.extname(nameOrPath).toLowerCase()
+  switch (ext) {
+    case ".png":
+      return "image/png"
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg"
+    case ".webp":
+      return "image/webp"
+    case ".gif":
+      return "image/gif"
+    case ".wav":
+      return "audio/wav"
+    case ".mp3":
+      return "audio/mpeg"
+    case ".ogg":
+      return "audio/ogg"
+    case ".m4a":
+      return "audio/mp4"
+    case ".flac":
+      return "audio/flac"
+    case ".pdf":
+      return "application/pdf"
+    case ".json":
+      return "application/json"
+    case ".md":
+      return "text/markdown"
+    case ".ts":
+    case ".tsx":
+    case ".js":
+    case ".jsx":
+    case ".py":
+    case ".txt":
+    case ".yml":
+    case ".yaml":
+    case ".toml":
+    case ".csv":
+      return "text/plain"
+    default:
+      return "application/octet-stream"
+  }
+}
+
+function parseDataUri(raw: string): { mimeType?: string; base64: string; isBase64: boolean } | null {
+  const m = raw.match(/^data:([^;,]*)(;base64)?,([\s\S]*)$/i)
+  if (!m) return null
+  const mimeType = m[1]?.trim() || undefined
+  const isBase64 = Boolean(m[2])
+  const body = m[3] ?? ""
+  if (isBase64) {
+    return { mimeType, base64: body.replace(/\s+/g, ""), isBase64: true }
+  }
+  const decoded = decodeURIComponent(body)
+  return { mimeType, base64: Buffer.from(decoded, "utf8").toString("base64"), isBase64: false }
+}
+
+function estimateBase64Bytes(b64: string): number {
+  const len = b64.length
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor((len * 3) / 4) - padding)
+}
+
+function makeAttachmentUri(filename?: string, explicitUri?: string): string {
+  if (explicitUri) return explicitUri
+  const clean = (filename || "attachment").trim()
+  if (!clean) return "file:///attachment"
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) return clean
+  if (path.isAbsolute(clean)) return pathToFileURL(clean).href
+  return `file:///${encodeURI(clean.replace(/^\/+/, ""))}`
+}
+
+async function convertFileAttachmentToAcpBlock(
+  input: {
+    data?: Uint8Array | string | URL
+    mediaType?: string
+    filename?: string
+    uri?: string
+  },
+  budget: { remainingBytes: number },
+): Promise<{ block: AcpPromptBlock | null; label: string }> {
+  const filename = input.filename?.trim() || ""
+  let explicitUri = input.uri?.trim() || ""
+  let mimeType = (input.mediaType || "").trim()
+  let base64: string | null = null
+  let byteLen = 0
+
+  const rawData = input.data
+  if (rawData instanceof Uint8Array) {
+    byteLen = rawData.byteLength
+    if (byteLen <= ACP_MAX_ATTACHMENT_BYTES && byteLen <= budget.remainingBytes) {
+      base64 = Buffer.from(rawData).toString("base64")
+    }
+  } else if (rawData instanceof URL) {
+    explicitUri = rawData.toString()
+  } else if (typeof rawData === "string") {
+    const trimmed = rawData.trim()
+    const parsedData = parseDataUri(trimmed)
+    if (parsedData) {
+      if (!mimeType && parsedData.mimeType) mimeType = parsedData.mimeType
+      byteLen = estimateBase64Bytes(parsedData.base64)
+      if (byteLen <= ACP_MAX_ATTACHMENT_BYTES && byteLen <= budget.remainingBytes) {
+        base64 = parsedData.base64
+      }
+    } else if (/^(file|https?):\/\//i.test(trimmed)) {
+      explicitUri = trimmed
+    } else if (trimmed) {
+      const compact = trimmed.replace(/\s+/g, "")
+      byteLen = estimateBase64Bytes(compact)
+      if (byteLen <= ACP_MAX_ATTACHMENT_BYTES && byteLen <= budget.remainingBytes) {
+        base64 = compact
+      }
+    }
+  }
+
+  // If we only have a `file://` URI, read it inline when within ACP limits (otherwise fall back to resource_link)
+  if (!base64 && explicitUri.startsWith("file://")) {
+    try {
+      const localPath = fileURLToPath(explicitUri)
+      const stat = await fs.stat(localPath)
+      byteLen = stat.size
+      if (!mimeType) mimeType = guessMimeFromName(filename || localPath)
+      if (stat.isFile() && byteLen <= ACP_MAX_ATTACHMENT_BYTES && byteLen <= budget.remainingBytes) {
+        const buf = await fs.readFile(localPath)
+        base64 = buf.toString("base64")
+      }
+    } catch {
+      // File may not exist locally or be unreadable; fall back to resource_link below
+    }
+  }
+
+  if (!mimeType) {
+    mimeType = guessMimeFromName(filename || explicitUri)
+  }
+
+  const label = filename || (explicitUri ? path.basename(explicitUri) || explicitUri : mimeType || "file")
+  const normMime = mimeType.split(";")[0]!.trim().toLowerCase()
+
+  if (!base64) {
+    if (explicitUri) {
+      return {
+        block: {
+          type: "resource_link",
+          uri: explicitUri,
+          name: label,
+          ...(normMime ? { mimeType: normMime } : {}),
+          ...(byteLen > 0 ? { size: byteLen } : {}),
+        },
+        label,
+      }
+    }
+    if (byteLen > ACP_MAX_ATTACHMENT_BYTES || byteLen > budget.remainingBytes) {
+      return {
+        block: {
+          type: "text",
+          text: `[Attachment omitted: ${label} exceeds ACP inline media limit]`,
+        },
+        label,
+      }
+    }
+    return {
+      block: {
+        type: "text",
+        text: `[Attached file: ${label}]`,
+      },
+      label,
+    }
+  }
+
+  budget.remainingBytes = Math.max(0, budget.remainingBytes - byteLen)
+
+  if (normMime.startsWith("image/")) {
+    return {
+      block: {
+        type: "image",
+        mimeType: normMime,
+        data: base64,
+        ...(explicitUri ? { uri: explicitUri } : {}),
+      },
+      label,
+    }
+  }
+
+  if (normMime.startsWith("audio/")) {
+    return {
+      block: {
+        type: "audio",
+        mimeType: normMime,
+        data: base64,
+      },
+      label,
+    }
+  }
+
+  const resourceUri = makeAttachmentUri(filename, explicitUri)
+  if (isTextMimeType(normMime)) {
+    const text = Buffer.from(base64, "base64").toString("utf8")
+    return {
+      block: {
+        type: "resource",
+        resource: {
+          uri: resourceUri,
+          mimeType: normMime,
+          text,
+        },
+      },
+      label,
+    }
+  }
+
+  return {
+    block: {
+      type: "resource",
+      resource: {
+        uri: resourceUri,
+        mimeType: normMime || "application/octet-stream",
+        blob: base64,
+      },
+    },
+    label,
+  }
+}
+
+export interface ExtractedUserPromptPayload {
+  text: string
+  blocks: AcpPromptBlock[]
+  attachmentLabels: string[]
+}
+
 /**
- * Extracts the latest user message text from an AI SDK v3 prompt array,
- * stripping injected OpenCode `<system-reminder>` tags while preserving file
- * attachment hints. Returns `""` if the message contained only OpenCode
- * `<system-reminder>` text so synthetic harness reminders are never forwarded to `agy`.
+ * Converts OpenCode `PromptInput` / `SessionInbox` user text + file attachments
+ * directly into official ACP `ContentBlock[]` (used for mid-turn live steering).
+ */
+export async function buildAcpPromptBlocksFromFiles(
+  rawText: string,
+  files?: ReadonlyArray<{
+    uri?: string
+    data?: string
+    mime?: string
+    name?: string
+    source?: { type: "inline" } | { type: "uri"; uri: string }
+  }>,
+): Promise<ExtractedUserPromptPayload> {
+  const blocks: AcpPromptBlock[] = []
+  const attachmentLabels: string[] = []
+  const cleanedText = stripSystemReminders(String(rawText || ""))
+  if (cleanedText) {
+    blocks.push({ type: "text", text: cleanedText })
+  }
+
+  const budget = { remainingBytes: ACP_MAX_TOTAL_INLINE_BYTES }
+  for (const f of Array.isArray(files) ? files : []) {
+    const uri = f.uri || (f.source?.type === "uri" ? f.source.uri : undefined)
+    const converted = await convertFileAttachmentToAcpBlock(
+      {
+        data: f.data,
+        uri,
+        mediaType: f.mime,
+        filename: f.name,
+      },
+      budget,
+    )
+    if (converted.block) blocks.push(converted.block)
+    if (converted.label) attachmentLabels.push(converted.label)
+  }
+
+  return { text: cleanedText, blocks, attachmentLabels }
+}
+
+/**
+ * Extracts the latest user message text AND official ACP multimodal `ContentBlock[]`
+ * (images, audio, embedded text/binary resources, resource links) from an AI SDK v3
+ * prompt array, stripping injected OpenCode `<system-reminder>` tags.
+ */
+export async function extractUserPromptPayload(
+  prompt: LanguageModelV3Prompt,
+): Promise<ExtractedUserPromptPayload> {
+  for (let i = prompt.length - 1; i >= 0; i--) {
+    const msg = prompt[i]
+    if (!msg || msg.role !== "user") continue
+    const textParts: string[] = []
+    const blocks: AcpPromptBlock[] = []
+    const attachmentLabels: string[] = []
+    const budget = { remainingBytes: ACP_MAX_TOTAL_INLINE_BYTES }
+
+    for (const part of msg.content) {
+      if (part.type === "text" && typeof part.text === "string") {
+        const stripped = stripSystemReminders(part.text)
+        if (stripped) {
+          textParts.push(stripped)
+          blocks.push({ type: "text", text: stripped })
+        }
+      } else if (part.type === "file") {
+        const filePart = part as LanguageModelV3FilePart
+        const converted = await convertFileAttachmentToAcpBlock(
+          {
+            data: filePart.data,
+            mediaType: filePart.mediaType,
+            filename: filePart.filename,
+          },
+          budget,
+        )
+        if (converted.block) blocks.push(converted.block)
+        if (converted.label) attachmentLabels.push(converted.label)
+      }
+    }
+
+    const primary = textParts.join("\n\n").trim()
+    return { text: primary, blocks, attachmentLabels }
+  }
+  return { text: "", blocks: [], attachmentLabels: [] }
+}
+
+/**
+ * Synchronous text-only extractor (preserved for auxiliary/title calls and existing callers).
  */
 export function extractUserPrompt(prompt: LanguageModelV3Prompt): string {
   for (let i = prompt.length - 1; i >= 0; i--) {
@@ -314,6 +664,64 @@ export function extractUserPrompt(prompt: LanguageModelV3Prompt): string {
     return primary
   }
   return ""
+}
+
+/**
+ * Formats a concise, read-only Markdown recap of prior `agy` turns for the Option A
+ * attached-session replay fallback (zero LLM calls, zero ACP mutations).
+ */
+export function formatAttachedSessionRecap(
+  snap: MessagesPayload,
+  opts: { maxMessages?: number; maxChars?: number } = {},
+): string {
+  const maxMessages = opts.maxMessages ?? 20
+  const maxChars = opts.maxChars ?? 12_000
+  const all = Array.isArray(snap.messages) ? snap.messages : []
+  const shortId = (snap.cascadeId || "").slice(0, 8) || "session"
+  const modeNote = snap.currentModeId ? ` · mode: \`${snap.currentModeId}\`` : ""
+  const omitted = Math.max(0, all.length - maxMessages)
+  const slice = omitted > 0 ? all.slice(all.length - maxMessages) : all
+
+  const lines: string[] = [
+    `> Attached Antigravity session \`${shortId}\` · ${snap.totalMessages || all.length} messages${modeNote}${
+      omitted > 0 ? ` (showing latest ${slice.length}, ${omitted} earlier omitted)` : ""
+    }`,
+  ]
+
+  let usedChars = lines[0]!.length
+  for (const m of slice) {
+    let block = ""
+    if (m.type === "user") {
+      const body = String(m.text || m.content || "").trim()
+      if (body) block = `**You:** ${body}`
+    } else if (m.type === "tools") {
+      const names = Array.isArray(m.toolNames) ? [...new Set(m.toolNames)].slice(0, 5).join(", ") : ""
+      const count = m.toolCount ?? (Array.isArray(m.toolDetails) ? m.toolDetails.length : 1)
+      const label = names || m.focusText || m.text || "tools"
+      block = `_Tools (${count}): ${oneLine(label, 100)}_`
+    } else if (m.type === "step_plan" && Array.isArray(m.stepPlan?.items)) {
+      const done = m.stepPlan.items.filter((i) => i.status === "done" || i.status === "completed").length
+      block = `_Plan checklist: ${done}/${m.stepPlan.items.length} done_`
+    } else if (m.type === "error") {
+      const body = String(m.text || "").trim()
+      if (body) block = `**Error:** ${body}`
+    } else if (m.type !== "thinking") {
+      const body = String(m.text || m.content || "").trim()
+      if (body) block = `**Antigravity:** ${body}`
+    }
+
+    if (!block) continue
+    if (usedChars + block.length + 2 > maxChars) {
+      const remaining = Math.max(120, maxChars - usedChars - 40)
+      lines.push(`${block.slice(0, remaining)}…`)
+      lines.push("_(history recap truncated)_")
+      break
+    }
+    lines.push(block)
+    usedChars += block.length + 2
+  }
+
+  return lines.join("\n\n")
 }
 
 function deriveFallbackTitle(promptText: string): string {
@@ -608,9 +1016,44 @@ export function mapAgyToolDetail(raw: unknown): {
     }
   }
 
+  const diffs = Array.isArray(td.diffs) ? td.diffs : []
+  const rawOutput = typeof td.output === "string" ? td.output.trim() : ""
+
+  if (toolName === "edit" && diffs.length > 0) {
+    const firstDiff = diffs[0]!
+    if (!input.path && firstDiff.path) input.path = firstDiff.path
+    if (typeof firstDiff.oldText === "string" && firstDiff.oldText.length <= 2000) {
+      input.oldString = firstDiff.oldText
+    }
+    if (typeof firstDiff.newText === "string" && firstDiff.newText.length <= 2000) {
+      input.newString = firstDiff.newText
+    }
+  }
+
   const isTerminal = TERMINAL_TOOL_STATUSES.has(status) || !status
   const isError = ERROR_TOOL_STATUSES.has(status)
-  const resultText = `${title}${durationNote}${isError ? ` [${status}]` : ""}`
+  const headerLine = `${title}${durationNote}${isError ? ` [${status}]` : ""}`
+  const bodyParts: string[] = []
+
+  if (diffs.length > 0) {
+    const renderedDiffs = diffs
+      .map((d) => formatUnifiedDiff(d.path, d.oldText, d.newText, { contextLines: 3, maxOutputLines: 120 }))
+      .filter(Boolean)
+    if (renderedDiffs.length > 0) {
+      bodyParts.push(renderedDiffs.join("\n\n"))
+    }
+  }
+  if (rawOutput && bodyParts.length === 0) {
+    const bounded =
+      rawOutput.length > MAX_TOOL_RESULT_OUTPUT_CHARS
+        ? `${rawOutput.slice(0, MAX_TOOL_RESULT_OUTPUT_CHARS)}\n… (truncated)`
+        : rawOutput
+    if (bounded !== title) {
+      bodyParts.push(bounded)
+    }
+  }
+
+  const resultText = bodyParts.length > 0 ? `${headerLine}\n\n${bodyParts.join("\n\n")}` : headerLine
 
   return {
     toolName,
@@ -645,6 +1088,9 @@ export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProvide
       if (!fn) return false
       fn()
       return true
+    },
+    isTurnActive(sessionID: string): boolean {
+      return sharedSyncState.activeAbortBySession.has(sessionID)
     },
   }
 }
@@ -820,6 +1266,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const headerWorkspace = getHeader(options.headers, "x-agy-workspace")
     const workspaceDir = canonicalizePath(headerWorkspace || this.opts.workspaceDir)
     const iosSync = getHeader(options.headers, "x-agy-sync") === "1"
+    const historyReplay = getHeader(options.headers, "x-agy-replay") === "1"
+    const alreadySteered = getHeader(options.headers, "x-agy-steered") === "1"
     const opencodeAgent = getHeader(options.headers, "x-agy-agent")
     const opencodeVariant = getHeader(options.headers, "x-agy-mode-variant")
     const turnStartedAt = Date.now()
@@ -876,7 +1324,14 @@ export class AgyLanguageModel implements LanguageModelV3 {
       )
     }
 
-    const promptText = extractUserPrompt(options.prompt)
+    const extracted = await extractUserPromptPayload(options.prompt)
+    const promptText = extracted.text
+    const promptBlocks = extracted.blocks
+    const promptDisplay =
+      promptText ||
+      (extracted.attachmentLabels.length > 0
+        ? extracted.attachmentLabels.map((l) => `[Attached: ${l}]`).join(" ")
+        : "")
     const opts = this.opts
     const modeSync = this.modeSync
     const initialBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
@@ -886,8 +1341,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
       sessionID: sessionID || undefined,
       cascadeId: initialBinding?.cascadeId,
       workspaceDir,
-      iosSync,
-      extractedPrompt: promptText,
+      iosSync: iosSync || historyReplay || alreadySteered,
+      extractedPrompt: promptDisplay,
       rawPrompt: options.prompt,
     })
     const createWatcher = opts.createWatcherFn ?? createCascadeWatcher
@@ -1180,6 +1635,10 @@ export class AgyLanguageModel implements LanguageModelV3 {
             return
           }
 
+          if (opts.awaitPendingFork && sessionID) {
+            await opts.awaitPendingFork(sessionID).catch(() => {})
+          }
+
           if (opts.isSubagentSession) {
             const isChild = await opts.isSubagentSession(sessionID).catch(() => false)
             if (isChild) {
@@ -1187,6 +1646,56 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 "[agy] agy/* models are UI-only for top-level interactive sessions and cannot be driven by OpenCode subagent loops.",
               )
               finalize("subagent_rejected", null)
+              return
+            }
+          }
+
+          // Zero-LLM read-only history recap replay (Option A fallback for attached idle agy sessions)
+          if (historyReplay) {
+            try {
+              const bound = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
+              if (!bound?.cascadeId) {
+                finalize("history_replay", null)
+                return
+              }
+              activeCascadeId = bound.cascadeId
+              const snap =
+                opts.client.getCachedSnapshot(bound.cascadeId, { limit: 40 }) ??
+                (await opts.client.getMessages(bound.cascadeId, { limit: 40, cwd: workspaceDir }))
+              const cmMax =
+                typeof snap.contextMeter?.maxTokens === "number" && snap.contextMeter.maxTokens > 0
+                  ? snap.contextMeter.maxTokens
+                  : 0
+              if (cmMax > 0) {
+                opts.onContextMeterObserved?.({
+                  modelId,
+                  maxTokens: cmMax,
+                  usedTokens:
+                    typeof snap.contextMeter?.usedTokens === "number" ? snap.contextMeter.usedTokens : undefined,
+                  cascadeId: bound.cascadeId,
+                  sessionID,
+                })
+              }
+              const recap = formatAttachedSessionRecap(snap)
+              if (recap) emitText(recap)
+              finalize("history_replay", snap)
+              return
+            } catch (err) {
+              opts.log?.(`history replay failed: ${err instanceof Error ? err.message : String(err)}`)
+              finalize("history_replay", null)
+              return
+            }
+          }
+
+          // Prompt was already forwarded live mid-turn via `steerSession`; settle cleanly with a
+          // brief non-empty note so OpenCode's runner does not trigger an empty-response retry.
+          if (alreadySteered) {
+            const bound = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
+            const cached = bound?.cascadeId ? opts.client.getCachedSnapshot(bound.cascadeId) : null
+            if (!bound?.cascadeId || !cached || (!cached.isBusy && !cached.pendingInteraction)) {
+              if (bound?.cascadeId) activeCascadeId = bound.cascadeId
+              emitText("_(Steered into the active Antigravity turn above.)_")
+              finalize("steered_complete", cached)
               return
             }
           }
@@ -1228,6 +1737,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
             let preCurrentMode: string | null | undefined = existingBinding?.mode
             lastNotifiedMode = normalizeAcpMode(existingBinding?.mode) || ""
 
+            const effectiveSync = iosSync || alreadySteered
             if (boundCascadeId) {
               try {
                 const preSnap = await opts.client.getMessages(boundCascadeId, {
@@ -1235,7 +1745,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   cwd: workspaceDir,
                 })
                 if (preSnap.currentModeId) preCurrentMode = preSnap.currentModeId
-                if (!iosSync) {
+                if (!effectiveSync) {
                   captureBaseline(preSnap)
                 } else {
                   // For sync turns, skip messages already accounted for in previous turn count.
@@ -1263,8 +1773,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
               }
             }
 
-            const explicitPendingMode = !iosSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
-            const desiredMode = !iosSync
+            const explicitPendingMode = !effectiveSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
+            const desiredMode = !effectiveSync
               ? resolveTurnMode({
                   opencodeAgent,
                   lastSyncedAgent: sessionID ? modeSync.lastAgentBySession.get(sessionID) : undefined,
@@ -1276,7 +1786,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 })
               : undefined
 
-            if (!iosSync && sessionID) {
+            if (!effectiveSync && sessionID) {
               if (opencodeAgent) modeSync.lastAgentBySession.set(sessionID, opencodeAgent.toLowerCase())
               const normVar = normalizeAcpMode(opencodeVariant)
               modeSync.lastVariantBySession.set(sessionID, normVar || "")
@@ -1284,14 +1794,15 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
             if (boundCascadeId) {
               activeCascadeId = boundCascadeId
-              if (!iosSync) {
-                if (!promptText) {
+              if (!effectiveSync) {
+                if (promptBlocks.length === 0) {
                   finalize("empty_prompt", null)
                   return
                 }
                 await opts.client.sendMessage({
                   cascadeId: boundCascadeId,
                   text: promptText,
+                  promptBlocks,
                   ...(explicitModel ? { model: explicitModel } : {}),
                   ...(desiredMode ? { mode: desiredMode } : {}),
                   queueIfBusy: "auto",
@@ -1306,13 +1817,14 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 }
               }
             } else {
-              if (iosSync || !promptText) {
+              if (effectiveSync || promptBlocks.length === 0) {
                 finalize("empty_prompt", null)
                 return
               }
               const created = await opts.client.createSession({
                 workspaceDir,
                 prompt: promptText,
+                promptBlocks,
                 ...(explicitModel ? { model: explicitModel } : {}),
                 ...(desiredMode ? { mode: desiredMode } : {}),
               })
@@ -1367,7 +1879,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
           const promptedProceedUris = new Set<string>()
           let lastNotifiedTitle = ""
           let lastObservedMaxTokens = 0
-          let sawActivity = iosSync
+          let sawActivity = iosSync || alreadySteered
           let emittedAssistantOutput = false
           let lastAgentMsgId = ""
 

@@ -120,12 +120,38 @@ export interface InteractionOption {
 
 export interface InteractionQuestion {
   fieldName?: string;
+  fieldType?: string;
   question: string;
   isMultiSelect: boolean;
   hasWriteIn: boolean;
   defaultOptionId?: string;
   options: InteractionOption[];
 }
+
+export interface ElicitationFieldSpec {
+  name: string;
+  type: string;
+  enumValues?: unknown[];
+  oneOfValues?: unknown[];
+}
+
+export interface AcpToolDiff {
+  path: string;
+  oldText: string | null;
+  newText: string;
+}
+
+export type AcpPromptBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; data: string; uri?: string }
+  | { type: "audio"; mimeType: string; data: string }
+  | {
+      type: "resource";
+      resource:
+        | { uri: string; mimeType?: string; text: string }
+        | { uri: string; mimeType?: string; blob: string };
+    }
+  | { type: "resource_link"; uri: string; name: string; mimeType?: string; title?: string; description?: string; size?: number };
 
 export interface PendingInteraction {
   type: string;
@@ -147,6 +173,7 @@ export interface PendingInteraction {
   toolCallId?: string;
   toolName?: string;
   elicitationFields?: string[];
+  elicitationFieldSpecs?: ElicitationFieldSpec[];
   options: InteractionOption[];
   questions: InteractionQuestion[];
   key: string;
@@ -285,6 +312,12 @@ export interface GatewayStatus {
 }
 
 export function formatAge(iso: string | number | Date | null | undefined): string;
+export function formatUnifiedDiff(
+  filePath: string,
+  oldText: string | null | undefined,
+  newText: string | null | undefined,
+  opts?: { contextLines?: number; maxOutputLines?: number }
+): string;
 export function truncateText(s: string, max: number): string;
 export function normalizeResolvedStatus(
   rawStatus: string | null | undefined,
@@ -383,9 +416,11 @@ export interface GatewayClient {
   setConfigOption(cascadeId: string, configId: string, value: string): Promise<unknown>;
   getSlashCommands(opts?: { force?: boolean }): Promise<SlashCommand[]>;
   getSlashCommandMap(opts?: { force?: boolean }): Promise<Map<string, SlashCommand>>;
+  onCommandsChanged?(listener: (commands: SlashCommand[]) => void): () => void;
   createSession(opts?: {
     workspaceDir?: string;
     prompt?: string;
+    promptBlocks?: AcpPromptBlock[];
     model?: string;
     mode?: string;
     waitForCompletion?: boolean;
@@ -400,9 +435,22 @@ export interface GatewayClient {
     clientMessageId: string;
     turnPromise?: Promise<unknown>;
   }>;
+  forkSession?(opts: {
+    cascadeId: string;
+    cwd?: string;
+    cursorId?: string;
+  }): Promise<{
+    cascadeId: string;
+    sourceCascadeId: string;
+    trajectoryId: string;
+    workspaceUri: string;
+    model: string | null;
+    mode: string;
+  }>;
   sendMessage(opts: {
     cascadeId: string;
     text: string;
+    promptBlocks?: AcpPromptBlock[];
     model?: string;
     mode?: string;
     cwd?: string;
@@ -418,6 +466,15 @@ export interface GatewayClient {
     display: string;
     items: unknown[];
     clientMessageId: string;
+    turnPromise?: Promise<unknown>;
+  }>;
+  steerSession?(opts: {
+    cascadeId: string;
+    text?: string;
+    promptBlocks?: AcpPromptBlock[];
+  }): Promise<{
+    steered: boolean;
+    reason?: string;
     turnPromise?: Promise<unknown>;
   }>;
   submitInteraction(opts: {

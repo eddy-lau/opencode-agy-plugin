@@ -42,6 +42,11 @@ export interface OpenCodeQuestionToolLike {
 export interface OpenCodeSessionSnapshotLike {
   agent?: string
   parentID?: string
+  title?: string
+  fork?: {
+    sessionID: string
+    boundary?: unknown
+  }
 }
 
 export interface OpenCodeInteractionHost {

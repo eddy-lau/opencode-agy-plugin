@@ -148,6 +148,58 @@ export interface RpcAttachNativeResponse {
   stepCount?: number
 }
 
+export interface RpcHistoryToolItem {
+  callId: string
+  toolName: string
+  title: string
+  inputJson: string
+  resultText: string
+  isError?: boolean
+}
+
+export interface RpcHistoryMessage {
+  id: string
+  type: "user" | "thinking" | "tools" | "step_plan" | "agent" | "error"
+  text?: string
+  thinking?: string
+  tools?: RpcHistoryToolItem[]
+  planSummary?: string
+}
+
+export interface RpcTokenUsage {
+  input: number
+  output: number
+  reasoning: number
+  cache: {
+    read: number
+    write: number
+  }
+}
+
+export interface RpcHistoryPrepareResponse {
+  cascadeId: string
+  existingSessionID?: string
+  workspaceDir: string
+  title: string
+  mode: string
+  modelId: string
+  resolvedStatus: ResolvedCascadeStatus
+  totalSteps: number
+  totalMessages: number
+  isBusy: boolean
+  hasPendingInteraction: boolean
+  tokens?: RpcTokenUsage
+  messages: RpcHistoryMessage[]
+}
+
+export interface RpcBindImportedResponse {
+  sessionID: string
+  cascadeId: string
+  title?: string
+  resolvedStatus?: ResolvedCascadeStatus
+  stepCount?: number
+}
+
 export interface RpcModeInfo {
   id: string
   name: string
@@ -918,6 +970,132 @@ export const AgyRpc = {
         additionalProperties: false,
       },
       output: UsageResponseSchema,
+      errors: CommonErrors,
+    },
+    sessionHistoryPrepare: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          model: { type: "string" },
+          limit: { type: "number" },
+        },
+        required: ["cascadeId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          existingSessionID: { type: "string" },
+          workspaceDir: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" },
+          modelId: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          totalSteps: { type: "number" },
+          totalMessages: { type: "number" },
+          isBusy: { type: "boolean" },
+          hasPendingInteraction: { type: "boolean" },
+          tokens: {
+            type: "object",
+            properties: {
+              input: { type: "number" },
+              output: { type: "number" },
+              reasoning: { type: "number" },
+              cache: {
+                type: "object",
+                properties: {
+                  read: { type: "number" },
+                  write: { type: "number" },
+                },
+                required: ["read", "write"],
+                additionalProperties: false,
+              },
+            },
+            required: ["input", "output", "reasoning", "cache"],
+            additionalProperties: false,
+          },
+          messages: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                type: { type: "string", enum: ["user", "thinking", "tools", "step_plan", "agent", "error"] },
+                text: { type: "string" },
+                thinking: { type: "string" },
+                planSummary: { type: "string" },
+                tools: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      callId: { type: "string" },
+                      toolName: { type: "string" },
+                      title: { type: "string" },
+                      inputJson: { type: "string" },
+                      resultText: { type: "string" },
+                      isError: { type: "boolean" },
+                    },
+                    required: ["callId", "toolName", "title", "inputJson", "resultText"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["id", "type"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: [
+          "cascadeId",
+          "workspaceDir",
+          "title",
+          "mode",
+          "modelId",
+          "resolvedStatus",
+          "totalSteps",
+          "totalMessages",
+          "isBusy",
+          "hasPendingInteraction",
+          "messages",
+        ],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    sessionBindImported: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" },
+          lastStepCount: { type: "number" },
+          lastMessageCount: { type: "number" },
+          isBusy: { type: "boolean" },
+          hasPendingInteraction: { type: "boolean" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+        },
+        required: ["sessionID", "cascadeId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          title: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          stepCount: { type: "number" },
+        },
+        required: ["sessionID", "cascadeId"],
+        additionalProperties: false,
+      },
       errors: CommonErrors,
     },
     pendingInteractionGet: {

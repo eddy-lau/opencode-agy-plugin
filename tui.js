@@ -680,6 +680,132 @@ var AgyRpc = {
       output: UsageResponseSchema,
       errors: CommonErrors
     },
+    sessionHistoryPrepare: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          model: { type: "string" },
+          limit: { type: "number" }
+        },
+        required: ["cascadeId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          existingSessionID: { type: "string" },
+          workspaceDir: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" },
+          modelId: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          totalSteps: { type: "number" },
+          totalMessages: { type: "number" },
+          isBusy: { type: "boolean" },
+          hasPendingInteraction: { type: "boolean" },
+          tokens: {
+            type: "object",
+            properties: {
+              input: { type: "number" },
+              output: { type: "number" },
+              reasoning: { type: "number" },
+              cache: {
+                type: "object",
+                properties: {
+                  read: { type: "number" },
+                  write: { type: "number" }
+                },
+                required: ["read", "write"],
+                additionalProperties: false
+              }
+            },
+            required: ["input", "output", "reasoning", "cache"],
+            additionalProperties: false
+          },
+          messages: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                type: { type: "string", enum: ["user", "thinking", "tools", "step_plan", "agent", "error"] },
+                text: { type: "string" },
+                thinking: { type: "string" },
+                planSummary: { type: "string" },
+                tools: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      callId: { type: "string" },
+                      toolName: { type: "string" },
+                      title: { type: "string" },
+                      inputJson: { type: "string" },
+                      resultText: { type: "string" },
+                      isError: { type: "boolean" }
+                    },
+                    required: ["callId", "toolName", "title", "inputJson", "resultText"],
+                    additionalProperties: false
+                  }
+                }
+              },
+              required: ["id", "type"],
+              additionalProperties: false
+            }
+          }
+        },
+        required: [
+          "cascadeId",
+          "workspaceDir",
+          "title",
+          "mode",
+          "modelId",
+          "resolvedStatus",
+          "totalSteps",
+          "totalMessages",
+          "isBusy",
+          "hasPendingInteraction",
+          "messages"
+        ],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    sessionBindImported: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" },
+          lastStepCount: { type: "number" },
+          lastMessageCount: { type: "number" },
+          isBusy: { type: "boolean" },
+          hasPendingInteraction: { type: "boolean" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] }
+        },
+        required: ["sessionID", "cascadeId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          title: { type: "string" },
+          resolvedStatus: { type: "string", enum: ["RUNNING", "ACTION", "ERROR", "IDLE"] },
+          stepCount: { type: "number" }
+        },
+        required: ["sessionID", "cascadeId"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -788,6 +914,243 @@ var AgyRpc = {
   }
 };
 
+// src/ui/history-import.ts
+var ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+var ID_LENGTH = 26;
+function encodeIdentifier(descending, timestamp, seq) {
+  const current = BigInt(Math.max(1, Math.trunc(timestamp))) * 0x1000n + BigInt(Math.max(1, seq));
+  const value = descending ? ~current : current;
+  const timeHex = Array.from({ length: 6 }, (_, index) => Number(value >> BigInt(40 - 8 * index) & 0xffn).toString(16).padStart(2, "0")).join("");
+  const randomLen = ID_LENGTH - 12;
+  const bytes = new Uint8Array(randomLen);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0;i < randomLen; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const suffix = Array.from(bytes, (b) => ID_CHARS[b % 62]).join("");
+  return `${timeHex}${suffix}`;
+}
+function createOpenCodeSessionId(nowMs = Date.now()) {
+  return `ses_${encodeIdentifier(true, nowMs, 1)}`;
+}
+function createOpenCodeMessageId(tsMs, seq) {
+  return `msg_${encodeIdentifier(false, tsMs, seq)}`;
+}
+function safeParseJsonObject(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {}
+  return {};
+}
+function buildOpenCodeImportPayload(prepared, opts = {}) {
+  const nowMs = typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const projectID = opts.projectID?.trim() || "global";
+  const sessionID = opts.sessionID?.trim() || createOpenCodeSessionId(nowMs);
+  const mode = (prepared.mode || "default").trim().toLowerCase();
+  const agent = mode === "plan" ? "plan" : "build";
+  const variant = mode === "accept-edits" || mode === "auto" ? mode : undefined;
+  const model = {
+    providerID: "agy",
+    id: prepared.modelId?.trim() || "default",
+    ...variant ? { variant } : {}
+  };
+  const tokens = prepared.tokens ?? {
+    input: 0,
+    output: 0,
+    reasoning: 0,
+    cache: { read: 0, write: 0 }
+  };
+  const rawMsgs = Array.isArray(prepared.messages) ? prepared.messages : [];
+  const baseTs = Math.max(1000, nowMs - Math.max(1, rawMsgs.length + 2) * 1000);
+  let seq = 0;
+  let planToolSeq = 0;
+  const nextTs = () => baseTs + ++seq * 1000;
+  const outMessages = [];
+  let pendingAssistantParts = [];
+  let pendingAssistantStartTs = 0;
+  const flushAssistant = () => {
+    if (pendingAssistantParts.length === 0)
+      return;
+    const createdTs = pendingAssistantStartTs || nextTs();
+    const completedTs = nextTs();
+    outMessages.push({
+      id: createOpenCodeMessageId(createdTs, seq),
+      type: "assistant",
+      agent,
+      model,
+      content: pendingAssistantParts,
+      finish: "stop",
+      time: {
+        created: createdTs,
+        completed: completedTs
+      }
+    });
+    pendingAssistantParts = [];
+    pendingAssistantStartTs = 0;
+  };
+  const ensureAssistantStart = () => {
+    if (!pendingAssistantStartTs) {
+      pendingAssistantStartTs = nextTs();
+    }
+  };
+  for (const m of rawMsgs) {
+    if (m.type === "user") {
+      flushAssistant();
+      const text = (m.text || "").trim();
+      if (!text)
+        continue;
+      const ts = nextTs();
+      outMessages.push({
+        id: createOpenCodeMessageId(ts, seq),
+        type: "user",
+        text,
+        time: { created: ts }
+      });
+      continue;
+    }
+    if (m.type === "thinking") {
+      const thinking = (m.thinking || m.text || "").trim();
+      if (!thinking)
+        continue;
+      ensureAssistantStart();
+      const ts = nextTs();
+      pendingAssistantParts.push({
+        type: "reasoning",
+        text: thinking,
+        time: { created: ts, completed: ts }
+      });
+      continue;
+    }
+    if (m.type === "tools") {
+      const tools = Array.isArray(m.tools) ? m.tools : [];
+      if (tools.length === 0)
+        continue;
+      ensureAssistantStart();
+      for (const tool of tools) {
+        const ts = nextTs();
+        const resultText = (tool.resultText || tool.title || tool.toolName || "done").trim() || "done";
+        pendingAssistantParts.push({
+          type: "tool",
+          id: tool.callId || `agy-hist-tool-${seq}`,
+          name: tool.toolName || "agy_tool",
+          executed: true,
+          state: {
+            status: "completed",
+            input: safeParseJsonObject(tool.inputJson || "{}"),
+            content: [{ type: "text", text: resultText }]
+          },
+          time: {
+            created: ts,
+            completed: ts
+          }
+        });
+      }
+      continue;
+    }
+    if (m.type === "step_plan") {
+      const summary = (m.planSummary || "").trim();
+      if (!summary)
+        continue;
+      ensureAssistantStart();
+      const ts = nextTs();
+      pendingAssistantParts.push({
+        type: "tool",
+        id: `agy-hist-plan-${++planToolSeq}`,
+        name: "todowrite",
+        executed: true,
+        state: {
+          status: "completed",
+          input: { summary },
+          content: [{ type: "text", text: summary }]
+        },
+        time: {
+          created: ts,
+          completed: ts
+        }
+      });
+      continue;
+    }
+    if (m.type === "error") {
+      const text = (m.text || "").trim();
+      if (!text)
+        continue;
+      ensureAssistantStart();
+      pendingAssistantParts.push({
+        type: "text",
+        text: `**Error:** ${text}`
+      });
+      continue;
+    }
+    const thinking = (m.thinking || "").trim();
+    const text = (m.text || "").trim();
+    if (!thinking && !text)
+      continue;
+    ensureAssistantStart();
+    if (thinking) {
+      const ts = nextTs();
+      pendingAssistantParts.push({
+        type: "reasoning",
+        text: thinking,
+        time: { created: ts, completed: ts }
+      });
+    }
+    if (text) {
+      pendingAssistantParts.push({
+        type: "text",
+        text
+      });
+    }
+  }
+  flushAssistant();
+  for (let i = outMessages.length - 1;i >= 0; i--) {
+    const msg = outMessages[i];
+    if (msg.type === "assistant") {
+      msg.tokens = tokens;
+      break;
+    }
+  }
+  const idleTs = nextTs();
+  outMessages.push({
+    id: createOpenCodeMessageId(idleTs, seq),
+    type: "idle",
+    outcome: "succeeded",
+    time: { created: idleTs }
+  });
+  return {
+    info: {
+      id: sessionID,
+      projectID,
+      agent,
+      model,
+      cost: 0,
+      tokens,
+      outcome: "succeeded",
+      time: {
+        created: baseTs,
+        updated: idleTs,
+        idle: idleTs
+      },
+      title: prepared.title || `agy ${prepared.cascadeId.slice(0, 8)}`,
+      metadata: {
+        agySessionId: prepared.cascadeId
+      },
+      location: {
+        directory: prepared.workspaceDir
+      }
+    },
+    messages: outMessages,
+    location: {
+      directory: prepared.workspaceDir
+    }
+  };
+}
+
 // src/ui/PendingActionSlot.tsx
 import { effect as _$effect } from "@opentui/solid";
 import { createTextNode as _$createTextNode } from "@opentui/solid";
@@ -845,6 +1208,8 @@ function createTypedAgyRpc(client, getLocation) {
     modeSet: (input) => raw.modeSet(input, opts()),
     slashCommandsList: (input = {}) => raw.slashCommandsList(input, opts()),
     sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
+    sessionHistoryPrepare: (input) => raw.sessionHistoryPrepare(input, opts()),
+    sessionBindImported: (input) => raw.sessionBindImported(input, opts()),
     sessionBindingGet: (input = {}) => raw.sessionBindingGet(input, opts()),
     skipPermissionsSet: (input) => raw.skipPermissionsSet(input, opts()),
     trafficList: (input = {}) => raw.trafficList(input, opts()),
@@ -2871,9 +3236,99 @@ var tui_default = Plugin.define({
       const route = context.ui.router.current();
       return route.type === "session" ? route.sessionID : undefined;
     };
+    const resolveProjectId = async (workspaceDir) => {
+      try {
+        const curSid = currentSessionID();
+        if (curSid) {
+          const curSess = context.data.session.get(curSid);
+          if (curSess?.projectID)
+            return String(curSess.projectID);
+        }
+      } catch {}
+      try {
+        const listed = await context.client.session.list({
+          directory: workspaceDir,
+          limit: 1
+        });
+        const first = listed?.data?.[0];
+        if (first?.projectID)
+          return String(first.projectID);
+      } catch {}
+      try {
+        const projects = await context.client.project.list();
+        const arr = Array.isArray(projects) ? projects : Array.isArray(projects?.data) ? projects.data : [];
+        const canonWs = canonicalizeDir(workspaceDir);
+        for (const proj of arr) {
+          const rec = proj;
+          if (!rec?.id)
+            continue;
+          if (rec.worktree && canonicalizeDir(rec.worktree) === canonWs)
+            return String(rec.id);
+          if (Array.isArray(rec.sandboxes) && rec.sandboxes.some((s) => canonicalizeDir(s) === canonWs)) {
+            return String(rec.id);
+          }
+        }
+      } catch {}
+      return "global";
+    };
     const openNativeSession = async (cascadeId) => {
       const workspaceDir = resolveWorkspaceDir();
       try {
+        if (cascadeId && typeof context.client.experimental?.session?.import === "function") {
+          try {
+            const prepared = await rpc.sessionHistoryPrepare({
+              cascadeId,
+              workspaceDir
+            });
+            if (prepared.existingSessionID) {
+              context.ui.router.navigate({
+                type: "session",
+                sessionID: prepared.existingSessionID
+              });
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Switched to cascade ${cascadeId.slice(0, 8)}`,
+                variant: "info",
+                duration: 2800
+              });
+              return;
+            }
+            if (prepared.messages.length > 0) {
+              const projectID = await resolveProjectId(prepared.workspaceDir);
+              const payload = buildOpenCodeImportPayload(prepared, {
+                projectID
+              });
+              const imported = await context.client.experimental.session.import(payload);
+              const importedId = String(imported.id);
+              await rpc.sessionBindImported({
+                sessionID: importedId,
+                cascadeId: prepared.cascadeId,
+                workspaceDir: prepared.workspaceDir,
+                title: prepared.title,
+                mode: prepared.mode,
+                lastStepCount: prepared.totalSteps,
+                lastMessageCount: prepared.totalMessages,
+                isBusy: prepared.isBusy,
+                hasPendingInteraction: prepared.hasPendingInteraction,
+                resolvedStatus: prepared.resolvedStatus
+              });
+              context.ui.router.navigate({
+                type: "session",
+                sessionID: importedId
+              });
+              const short = cascadeId.slice(0, 8);
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Imported cascade ${short} (${prepared.messages.length} items \xB7 ${prepared.resolvedStatus})`,
+                variant: "info",
+                duration: 3000
+              });
+              return;
+            }
+          } catch (importErr) {
+            console.warn(`[agy.tui] native session import unavailable, falling back to replay recap: ${importErr instanceof Error ? importErr.message : String(importErr)}`);
+          }
+        }
         const res = await rpc.sessionAttachNative({
           ...cascadeId ? {
             cascadeId
