@@ -208,7 +208,6 @@ describe("interactions", () => {
       "Yes, allow this time",
       "Allow in this conversation",
       "Deny",
-      "Skip",
     ])
     expect(seenOptions.some((o) => /auto-approve/i.test(o))).toBe(false)
     expect(submitted).toHaveLength(1)
@@ -222,7 +221,7 @@ describe("interactions", () => {
     })
   })
 
-  test("standard 2-option ACP run_command offers agy CLI choices + Skip, persists to settings.json, and schedules idle reload", async () => {
+  test("standard 2-option ACP run_command offers agy CLI choices, persists to settings.json, and schedules idle reload", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-interaction-perm-"))
     const settingsPath = path.join(dir, "settings.json")
     try {
@@ -279,7 +278,6 @@ describe("interactions", () => {
         "Yes, run command",
         "Yes, and always allow for commands that start with 'echo' (Persist to settings.json)",
         "No, cancel",
-        "Skip",
       ])
       expect(submitted).toHaveLength(1)
       expect(submitted[0]).toMatchObject({

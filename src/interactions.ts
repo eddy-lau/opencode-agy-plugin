@@ -6,7 +6,6 @@ import {
 } from "./acp/index.js"
 import { derivePersistRule, persistAgyPermissionAllowRule } from "./permissions.ts"
 
-export const SKIP_LABEL = "Skip"
 export const PROCEED_PLAN_LABEL = "Proceed with plan"
 export const WAIT_FEEDBACK_LABEL = "Wait (reply with feedback)"
 
@@ -435,7 +434,7 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
   }
 
   // Interactive native OpenCode `question` prompt combining agy CLI choices
-  // (`Yes`, `Persist to settings.json`, `No, cancel`) with OpenCode's `Skip` & write-in.
+  // (`Yes`, `Persist to settings.json`, `No, cancel`) with OpenCode's write-in steering.
   const usedLabels = new Set<string>()
   const labelToOption = new Map<string, InteractionOption>()
   const options: OpenCodeQuestionOption[] = []
@@ -500,12 +499,6 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
     }
   }
 
-  const skipLabel = makeUniqueLabel(SKIP_LABEL, usedLabels, SKIP_LABEL)
-  options.push({
-    label: skipLabel,
-    description: "Skip without selecting an option",
-  })
-
   const prompt: OpenCodeQuestionPrompt = {
     header: truncateHeader(pi.type === "run_command" ? "Command" : pi.title || pi.type.replace(/_/g, " ")),
     question: buildPermissionQuestionBody(pi),
@@ -554,23 +547,6 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       source: "opencode-agy-plugin",
     })
     return { handled: true, cancelled: true, summary: `Dismissed: ${labelTitle}` }
-  }
-
-  if (first === skipLabel) {
-    await client.submitInteraction({
-      cascadeId,
-      trajectoryId,
-      interaction: pi,
-      type: pi.type,
-      optionId: "",
-      allow: false,
-      scope: 0,
-      target: pi.target || "",
-      writeInResponse: "",
-      skipped: true,
-      source: "opencode-agy-plugin",
-    })
-    return { handled: true, summary: `Skipped: ${labelTitle}` }
   }
 
   if (persistRule && persistLabel && first === persistLabel) {

@@ -21,7 +21,6 @@ import {
 const PICKER_NEW_VALUE = "__agy_new__"
 const TRAFFIC_PANEL_NAME = "agy.traffic"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
-const APPROVAL_SKIP_VALUE = "__agy_skip__"
 const APPROVAL_PERSIST_VALUE = "__agy_persist__"
 const SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"])
 const SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"])
@@ -1146,12 +1145,6 @@ export default Plugin.define({
       }
 
       options.push({
-        title: "Skip",
-        value: APPROVAL_SKIP_VALUE,
-        description: "Skip without selecting an option",
-        category: "Other",
-      })
-      options.push({
         title: pi.writeInLabel || "Type your own answer",
         value: APPROVAL_CUSTOM_VALUE,
         description: "Deny and tell agy what to do instead",
@@ -1178,19 +1171,6 @@ export default Plugin.define({
           scope: allowOpt.scope ?? 1,
           target: pi.target,
           persistAllowRule: pi.persistRule.rule,
-        })
-        return true
-      }
-
-      if (picked === APPROVAL_SKIP_VALUE) {
-        await rpc.submitInteraction({
-          cascadeId,
-          trajectoryId: pi.trajectoryId || undefined,
-          stepIndex: pi.stepIndex,
-          substepIndex: pi.substepIndex,
-          type: pi.type,
-          skipped: true,
-          target: pi.target,
         })
         return true
       }
