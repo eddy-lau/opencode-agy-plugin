@@ -53,28 +53,18 @@ After running the installer, verify `agy --version` is available, check for any 
 **Install with custom plugin options (e.g. `addDirs`, `sandbox`, `forwardMcpServers`):**
 
 ```text
-Read https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/docs/configuration.md and install github:eddy-lau/opencode-agy-plugin (plus github:eddy-lau/opencode-file-viewer) into ~/.config/opencode/opencode.json using OpenCode V2's `"plugins"` array with `{ "package", "options" }`. Ensure there is no conflicting directory or symlink in ~/.config/opencode/plugins/opencode-agy-plugin, verify `agy --version`, and run `opencode service restart`.
+Install opencode-agy-plugin (and opencode-file-viewer) using `opencode plugin add github:eddy-lau/opencode-agy-plugin` and `opencode plugin add github:eddy-lau/opencode-file-viewer`, then read https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/docs/configuration.md and upgrade the `github:eddy-lau/opencode-agy-plugin` entry in ~/.config/opencode/opencode.json to `{ "package", "options" }` with the options I need. Ensure there is no conflicting directory or symlink in ~/.config/opencode/plugins/opencode-agy-plugin, verify `agy --version`, and run `opencode service restart`.
 ```
 
-### Option C: OpenCode CLI or `opencode.json`
+### Option C: OpenCode CLI (`opencode plugin add`)
 
-Using the OpenCode CLI directly:
+Install directly via OpenCode's built-in plugin manager (this caches the Git package and adds it to `~/.config/opencode/opencode.json`):
 
 ```bash
 opencode plugin add github:eddy-lau/opencode-agy-plugin
 ```
 
-Or add the plugin manually to `~/.config/opencode/opencode.json` (or project-level `opencode.json`):
-
-```json
-{
-  "plugins": [
-    "github:eddy-lau/opencode-agy-plugin"
-  ]
-}
-```
-
-To pass [optional plugin settings](configuration.md#plugin-options-opencodejson), use OpenCode V2's `{ "package", "options" }` object form:
+To pass [optional plugin settings](configuration.md#plugin-options-opencodejson), upgrade the installed entry in `~/.config/opencode/opencode.json` to OpenCode V2's `{ "package", "options" }` object form:
 
 ```json
 {
@@ -90,6 +80,9 @@ To pass [optional plugin settings](configuration.md#plugin-options-opencodejson)
   ]
 }
 ```
+
+> [!NOTE]
+> Always run `install.sh` or `opencode plugin add` before editing `opencode.json` to add options — OpenCode V2 caches Git plugins during `opencode plugin add` and does not auto-download specs pasted manually into `opencode.json`.
 
 ### Option D: Local Clone & Symlink (Development / Local Checkout)
 
@@ -124,15 +117,11 @@ Installing **[`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-
 curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
 ```
 
-Or in `opencode.json`:
+Or via OpenCode CLI:
 
-```json
-{
-  "plugins": [
-    "github:eddy-lau/opencode-agy-plugin",
-    "github:eddy-lau/opencode-file-viewer"
-  ]
-}
+```bash
+opencode plugin add github:eddy-lau/opencode-agy-plugin
+opencode plugin add github:eddy-lau/opencode-file-viewer
 ```
 
 When both plugins are loaded:

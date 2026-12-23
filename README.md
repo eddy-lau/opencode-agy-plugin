@@ -103,20 +103,26 @@ Then verify `agy --version`, check that there are no duplicate plugin entries be
 ```
 
 <details>
-<summary><b>Alternative install methods (OpenCode CLI, <code>opencode.json</code>, local dev, uninstall)</b></summary>
+<summary><b>Alternative install methods (OpenCode CLI, plugin options, local dev, uninstall)</b></summary>
 
 **Via OpenCode CLI:**
 ```bash
 opencode plugin add github:eddy-lau/opencode-agy-plugin
 opencode plugin add github:eddy-lau/opencode-file-viewer   # optional companion
+opencode service restart
 ```
 
-**Via `~/.config/opencode/opencode.json`:**
+**Passing plugin options in `~/.config/opencode/opencode.json` (after installing above):**
 ```json
 {
   "plugins": [
-    "github:eddy-lau/opencode-agy-plugin",
-    "github:eddy-lau/opencode-file-viewer"
+    {
+      "package": "github:eddy-lau/opencode-agy-plugin",
+      "options": {
+        "sandbox": false,
+        "addDirs": ["/path/to/shared-lib"]
+      }
+    }
   ]
 }
 ```

@@ -8,7 +8,7 @@ All plugin options default conservatively for strict compliance, interactive app
 
 ## Plugin Options (`opencode.json`)
 
-Configure options using OpenCode V2's `{ "package", "options" }` entry in `opencode.json`:
+After installing via `install.sh` or `opencode plugin add github:eddy-lau/opencode-agy-plugin`, configure options by upgrading the entry in `~/.config/opencode/opencode.json` to OpenCode V2's `{ "package", "options" }` form:
 
 ```json
 {
