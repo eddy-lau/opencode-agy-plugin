@@ -6,7 +6,9 @@ import { normalizePendingInteraction } from "../src/acp/index.js"
 import {
   derivePersistRule,
   isValidAgyPermissionRule,
+  listAgyPermissionRules,
   persistAgyPermissionAllowRule,
+  removeAgyPermissionRule,
 } from "../src/permissions.ts"
 
 function makePerm(overrides: Record<string, unknown>) {
@@ -146,6 +148,60 @@ describe("persistAgyPermissionAllowRule", () => {
       fs.writeFileSync(badPath, "{not valid json", "utf8")
       expect(() => persistAgyPermissionAllowRule("command(echo)", { settingsPath: badPath })).toThrow(/not valid JSON/)
       expect(fs.readFileSync(badPath, "utf8")).toBe("{not valid json")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("listAgyPermissionRules and removeAgyPermissionRule read and remove rules atomically", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-perms-mgr-"))
+    const settingsPath = path.join(dir, "settings.json")
+    try {
+      // Missing file returns empty buckets
+      expect(listAgyPermissionRules({ settingsPath })).toEqual({
+        path: settingsPath,
+        allow: [],
+        deny: [],
+        ask: [],
+      })
+
+      fs.writeFileSync(
+        settingsPath,
+        JSON.stringify(
+          {
+            theme: "dark",
+            permissions: {
+              allow: ["command(git status)", "command(echo)"],
+              deny: ["command(rm -rf /)"],
+              ask: ["read_url(example.com)"],
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      )
+
+      expect(listAgyPermissionRules({ settingsPath })).toEqual({
+        path: settingsPath,
+        allow: ["command(git status)", "command(echo)"],
+        deny: ["command(rm -rf /)"],
+        ask: ["read_url(example.com)"],
+      })
+
+      // Remove one rule from allow -> preserves all other keys & buckets
+      const removed = removeAgyPermissionRule("allow", "command(echo)", { settingsPath })
+      expect(removed).toEqual({ removed: true, bucket: "allow", rule: "command(echo)", path: settingsPath })
+      const after = JSON.parse(fs.readFileSync(settingsPath, "utf8"))
+      expect(after.theme).toBe("dark")
+      expect(after.permissions).toEqual({
+        allow: ["command(git status)"],
+        deny: ["command(rm -rf /)"],
+        ask: ["read_url(example.com)"],
+      })
+
+      // Removing a missing rule is a safe no-op
+      expect(removeAgyPermissionRule("allow", "command(missing)", { settingsPath }).removed).toBe(false)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

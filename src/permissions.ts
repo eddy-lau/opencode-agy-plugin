@@ -360,3 +360,128 @@ export function persistAgyPermissionAllowRule(
 
   return { added: true, rule: cleanRule, path: settingsPath }
 }
+
+export type AgyPermissionBucket = "allow" | "deny" | "ask"
+
+export interface AgyPermissionRulesSnapshot {
+  path: string
+  allow: string[]
+  deny: string[]
+  ask: string[]
+}
+
+/**
+ * Reads `permissions.{allow,deny,ask}` rules from `~/.gemini/antigravity-cli/settings.json`.
+ * Returns empty lists when the file does not exist yet; throws on invalid JSON.
+ */
+export function listAgyPermissionRules(
+  opts: { settingsPath?: string } = {},
+): AgyPermissionRulesSnapshot {
+  const settingsPath = opts.settingsPath?.trim() || getDefaultAgySettingsPath()
+  if (!fs.existsSync(settingsPath)) {
+    return { path: settingsPath, allow: [], deny: [], ask: [] }
+  }
+  const raw = fs.readFileSync(settingsPath, "utf8").trim()
+  if (!raw) {
+    return { path: settingsPath, allow: [], deny: [], ask: [] }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(
+      `Cannot read ${settingsPath}: file is not valid JSON (${err instanceof Error ? err.message : String(err)})`,
+    )
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Cannot read ${settingsPath}: root JSON value must be an object`)
+  }
+  const perms = (parsed as Record<string, unknown>).permissions
+  const permsObj = perms && typeof perms === "object" && !Array.isArray(perms) ? (perms as Record<string, unknown>) : {}
+  const readList = (key: AgyPermissionBucket): string[] =>
+    Array.isArray(permsObj[key])
+      ? (permsObj[key] as unknown[]).filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : []
+
+  return {
+    path: settingsPath,
+    allow: readList("allow"),
+    deny: readList("deny"),
+    ask: readList("ask"),
+  }
+}
+
+/**
+ * Atomically removes a single rule from `permissions.{allow|deny|ask}` in
+ * `~/.gemini/antigravity-cli/settings.json` while preserving all other keys and permissions.
+ */
+export function removeAgyPermissionRule(
+  bucket: AgyPermissionBucket,
+  rule: string,
+  opts: { settingsPath?: string } = {},
+): { removed: boolean; bucket: AgyPermissionBucket; rule: string; path: string } {
+  if (bucket !== "allow" && bucket !== "deny" && bucket !== "ask") {
+    throw new Error(`Invalid permission bucket: "${String(bucket)}"`)
+  }
+  const cleanRule = String(rule || "").trim()
+  const settingsPath = opts.settingsPath?.trim() || getDefaultAgySettingsPath()
+  if (!cleanRule || !fs.existsSync(settingsPath)) {
+    return { removed: false, bucket, rule: cleanRule, path: settingsPath }
+  }
+
+  let fileMode: number | undefined
+  try {
+    fileMode = fs.statSync(settingsPath).mode & 0o777
+  } catch {}
+
+  const raw = fs.readFileSync(settingsPath, "utf8").trim()
+  if (!raw) {
+    return { removed: false, bucket, rule: cleanRule, path: settingsPath }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw new Error(
+      `Cannot update ${settingsPath}: existing file is not valid JSON (${err instanceof Error ? err.message : String(err)})`,
+    )
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Cannot update ${settingsPath}: root JSON value must be an object`)
+  }
+
+  const root = { ...(parsed as Record<string, unknown>) }
+  const permsObj =
+    root.permissions && typeof root.permissions === "object" && !Array.isArray(root.permissions)
+      ? { ...(root.permissions as Record<string, unknown>) }
+      : null
+  if (!permsObj || !Array.isArray(permsObj[bucket])) {
+    return { removed: false, bucket, rule: cleanRule, path: settingsPath }
+  }
+
+  const existing = (permsObj[bucket] as unknown[]).filter((x): x is string => typeof x === "string")
+  const filtered = existing.filter((item) => item !== cleanRule)
+  if (filtered.length === existing.length) {
+    return { removed: false, bucket, rule: cleanRule, path: settingsPath }
+  }
+
+  permsObj[bucket] = filtered
+  root.permissions = permsObj
+
+  const tmpPath = `${settingsPath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+  fs.writeFileSync(tmpPath, `${JSON.stringify(root, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: fileMode ?? 0o600,
+  })
+  try {
+    fs.renameSync(tmpPath, settingsPath)
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {}
+    throw err
+  }
+
+  return { removed: true, bucket, rule: cleanRule, path: settingsPath }
+}

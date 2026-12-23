@@ -13,6 +13,7 @@ export const TRAFFIC_LEASE_TTL_MS = 60_000
 export const TRAFFIC_REAPER_INTERVAL_MS = 10_000
 
 const SENSITIVE_KEY_RE = /^(authorization|cookie|set-cookie|x-csrf-token|x-api-key|api_key|apikey|token|secret|password|csrf|ticket)$/i
+const SENSITIVE_ENV_NAME_RE = /(authorization|cookie|api[_-]?key|token|secret|password|passwd|credential|bearer|private[_-]?key)/i
 
 const NOISY_ACP_METHODS = new Set(["initialize", "session/list"])
 const NOISY_ACP_UPDATES = new Set([
@@ -82,6 +83,15 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   }
 
   const rec = value as Record<string, unknown>
+  // Redact ACP EnvVariable / HttpHeader `{ name, value }` pairs when `name` looks sensitive (e.g. Authorization, *_API_KEY)
+  if (
+    typeof rec.name === "string" &&
+    typeof rec.value === "string" &&
+    Object.keys(rec).length === 2 &&
+    SENSITIVE_ENV_NAME_RE.test(rec.name)
+  ) {
+    return { name: rec.name, value: "[REDACTED]" }
+  }
   const recType = typeof rec.type === "string" ? rec.type : ""
   const recMime = typeof rec.mimeType === "string" ? rec.mimeType : typeof rec.mediaType === "string" ? rec.mediaType : ""
   const out: Record<string, unknown> = {}
@@ -239,6 +249,12 @@ function summarizeAcpEvent(event: AcpWireEvent): { target: string; summary: stri
       summary = `set_model · ${String(params.modelId || "")}`
     } else if (method === "session/set_mode") {
       summary = `set_mode · ${String(params.modeId || "")}`
+    } else if (method === "session/set_config_option") {
+      summary = `set_config · ${String(params.configId || "")}=${String(params.value || "")}`
+    } else if (method === "authenticate") {
+      summary = `authenticate · ${String(params.methodId || "")}`
+    } else if (method === "logout") {
+      summary = "logout"
     }
     return {
       target: method,

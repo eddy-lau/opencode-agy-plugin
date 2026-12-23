@@ -53,7 +53,7 @@ Under Google Antigravity's published Terms of Service, FAQ, and ACP documentatio
 
 #### `opencode-agy-plugin` (This Repository)
 Acts strictly as a native OpenCode V2 display and user-input frontend for `agy acp`:
-- **Official interfaces only:** `src/acp/` is a pure-ESM zero-dependency JSON-RPC 2.0 client over `stdio` driving unmodified `agy acp` (advertising only `clientCapabilities.elicitation.form` — intentionally omitting `fs` and `terminal`), plus official `agy models`, `agy usage --json`, and `agy conversations clean --yes <id>`.
+- **Official interfaces only:** `src/acp/` is a pure-ESM zero-dependency JSON-RPC 2.0 client over `stdio` driving unmodified `agy acp` (advertising only `clientCapabilities.elicitation.form` — intentionally omitting `fs` and `terminal`; using standard ACP `session/new`, `session/resume`, `session/load`, `session/fork`, `session/close`, `session/set_config_option`, `additionalDirectories`, `authenticate`/`logout`, and strictly opt-in `mcpServers`), plus official `agy models`, `agy usage --json`, and `agy conversations clean --yes <id>`. Opt-in `forwardMcpServers` (default `false`) passes user-configured stdio/HTTP MCP servers directly to `agy` via the standard ACP `mcpServers` field without altering `agy`'s native tools or creating an OpenCode tool-hijacking bridge.
 - **Zero prompt/tool hijacking:** Registers `agy/*` with `capabilities: { tools: false, input: ["text", "image", "audio", "pdf"] }` (`src/index.ts`), clears `event.system.length = 0` and `event.tools = {}` in the `context` hook, and drops synthetic `<system-reminder>`-only turns (`src/provider.ts`).
 - **No raw inference or external loops:** Explicitly rejects direct/unannotated `doGenerate()` calls and OpenCode child subagent (`parentID` without `fork`) loops (`src/provider.ts`).
 - **Read-only compaction & interactive approvals:** OpenCode's `compaction` hook performs only a read-only `contextMeter` sync (`buildReadOnlyCompactionResult`) and never autonomously sends `/compact`. All `session/request_permission` and `elicitation/create` prompts route interactively to the user (`src/interactions.ts`, `src/tui.tsx`) with zero client-side auto-approval; Google's official `--dangerously-skip-permissions` startup flag is strictly opt-in.
@@ -149,7 +149,7 @@ Because ~85% of `src/acp/` and the UI-only bridge are already standard ACP, we e
 
 ### Architectural Takeaway
 - **Keep the plugin single-agent (`agy acp`):** Avoiding multi-agent registry, per-vendor `npx` lifecycle, and multi-provider UI complexity keeps `opencode-agy-plugin` lean, fast, and aligned with the one ecosystem (`agy`) where a thin ACP UI frontend inside OpenCode unlocks irreplaceable, compliant value.
-- **Future-proofing note:** If Google upgrades `agy acp` from legacy `models`/`modes`/`session/set_model` to ACP's stabilized **Session Config Options** (`configOptions` with categories `model` / `mode` / `thought_level` and `session/set_config_option`), `src/acp/` can adopt `configOptions` surgically without introducing multi-agent bloat.
+- **Future-proofing note:** `src/acp/` already consumes ACP **Session Config Options** (`configOptions` / `config_option_update` and `session/set_config_option`) for `thought_level` and can extend cleanly if Google migrates `models`/`modes` from legacy fields onto `configOptions`, without introducing multi-agent bloat.
 
 ---
 

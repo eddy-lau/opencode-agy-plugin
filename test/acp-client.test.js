@@ -1502,4 +1502,132 @@ describe("official agy acp client & push watcher", () => {
     await t2.turnPromise;
     await client.close();
   });
+
+  test("sendMessage / setMode / setConfigOption use fast session/resume when advertised, with additionalDirectories and mcpServers", async () => {
+    const seenCalls = [];
+    const harness = createMockAcpHarness({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentInfo: { name: "Antigravity ACP Server", version: "1.6.2" },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, load: {}, fork: {}, additionalDirectories: {} },
+          mcpCapabilities: { http: true },
+          auth: { logout: {} },
+        },
+        authMethods: [
+          { id: "oauth-personal", name: "Continue with Google" },
+          { id: "gemini-api-key", name: "Gemini API key" },
+        ],
+      }),
+      "session/new": (params) => {
+        seenCalls.push({ method: "session/new", params });
+        return {
+          sessionId: "sess-res-1",
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+          configOptions: [
+            {
+              id: "thought_level",
+              name: "Thinking Level",
+              category: "thought_level",
+              currentValue: "high",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+                { value: "xhigh", name: "Extra" },
+              ],
+            },
+          ],
+          _meta: { antigravity: { tier: { name: "Google AI Ultra", id: "g1-ultra-tier" } } },
+        };
+      },
+      "session/resume": (params) => {
+        seenCalls.push({ method: "session/resume", params });
+        return {
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/load": (params) => {
+        seenCalls.push({ method: "session/load", params });
+        return {
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/set_config_option": (params) => {
+        seenCalls.push({ method: "session/set_config_option", params });
+        return {
+          configOptions: [
+            {
+              id: "thought_level",
+              name: "Thinking Level",
+              category: "thought_level",
+              currentValue: params.value,
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+                { value: "xhigh", name: "Extra" },
+              ],
+            },
+          ],
+        };
+      },
+      "session/prompt": () => ({ stopReason: "end_turn" }),
+      authenticate: (params) => {
+        seenCalls.push({ method: "authenticate", params });
+        return {};
+      },
+      logout: (params) => {
+        seenCalls.push({ method: "logout", params });
+        return {};
+      },
+    });
+
+    const mcpServers = [
+      { name: "fs", command: "/usr/bin/mcp-fs", args: ["--stdio"], env: [{ name: "TOKEN", value: "abc" }] },
+      { type: "http", name: "remote", url: "https://example.com/mcp", headers: [{ name: "Authorization", value: "Bearer xyz" }] },
+    ];
+    const client = createAcpClient({
+      agyBin: "/usr/local/bin/agy",
+      cwd: "/tmp",
+      addDirs: ["/var", "/tmp"], // /tmp duplicates primary cwd and must be filtered out
+      mcpServers: () => mcpServers,
+      spawnFn: harness.spawnFn,
+    });
+
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+    expect(seenCalls[0].method).toBe("session/new");
+    expect(seenCalls[0].params.mcpServers).toEqual(mcpServers);
+    expect(seenCalls[0].params.additionalDirectories).toHaveLength(1);
+
+    // Thought level options populated from configOptions + tier captured
+    const tl = client.getThoughtLevelOptions(created.cascadeId);
+    expect(tl.available).toBe(true);
+    expect(tl.currentValue).toBe("high");
+    expect(tl.options.map((o) => o.value)).toEqual(["low", "high", "xhigh"]);
+    expect((await client.getStatus()).upstream.tier).toEqual({ name: "Google AI Ultra", id: "g1-ultra-tier" });
+
+    // Setting thought_level updates cached snapshot
+    await client.setConfigOption(created.cascadeId, "thought_level", "xhigh");
+    expect(client.getCachedSnapshot(created.cascadeId)?.currentThoughtLevel).toBe("xhigh");
+
+    // Reopening another existing session for sendMessage uses fast `session/resume` instead of `session/load`
+    await client.sendMessage({ cascadeId: "sess-existing-99", text: "hi", waitForCompletion: true });
+    expect(seenCalls.some((c) => c.method === "session/resume" && c.params.sessionId === "sess-existing-99")).toBe(true);
+    expect(seenCalls.some((c) => c.method === "session/load" && c.params.sessionId === "sess-existing-99")).toBe(false);
+
+    // authenticate & logout
+    await client.authenticate({ methodId: "gemini-api-key", apiKey: "secret-key" });
+    expect(seenCalls.find((c) => c.method === "authenticate")?.params).toEqual({
+      methodId: "gemini-api-key",
+      _meta: { apiKey: "secret-key" },
+    });
+    await client.logout();
+    expect(seenCalls.some((c) => c.method === "logout")).toBe(true);
+    expect((await client.getStatus()).upstream.tier).toBeNull();
+
+    await client.close();
+  });
 });

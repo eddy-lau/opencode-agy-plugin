@@ -1,6 +1,6 @@
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { Model, Plugin, Provider, type Plugin as PluginAPI } from "@opencode/plugin"
-import { GatewayError, canonicalizePath, type ModelRecord, type SlashCommand } from "./acp/index.js"
+import { GatewayError, canonicalizePath, type AcpMcpServer, type ModelRecord, type SlashCommand } from "./acp/index.js"
 import {
   createAgyServerClient,
   filterAndSortSessions,
@@ -13,7 +13,14 @@ import {
   handleAgyProceed,
   type OpenCodeInteractionHost,
 } from "./interactions.ts"
-import { isValidAgyPermissionRule, persistAgyPermissionAllowRule } from "./permissions.ts"
+import { convertOpenCodeMcpConfigsToAcp } from "./mcp.ts"
+import {
+  isValidAgyPermissionRule,
+  listAgyPermissionRules,
+  persistAgyPermissionAllowRule,
+  removeAgyPermissionRule,
+  type AgyPermissionBucket,
+} from "./permissions.ts"
 import {
   AGY_AISDK_PACKAGE,
   AGY_AISDK_PACKAGE_NAME,
@@ -355,6 +362,21 @@ export default Plugin.define({
     const configuredSandbox = Boolean(ctx.options?.sandbox)
     const configuredProcessPerSession = Boolean(ctx.options?.processPerSession)
     const configuredDangerouslySkipPermissions = ctx.options?.dangerouslySkipPermissions === true
+    const configuredAddDirs = Array.isArray(ctx.options?.addDirs)
+      ? ctx.options.addDirs
+          .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+          .map((d) => canonicalizePath(d.trim()))
+      : undefined
+    const configuredAgent =
+      typeof ctx.options?.agent === "string" && ctx.options.agent.trim()
+        ? ctx.options.agent.trim()
+        : undefined
+    const configuredLogFile =
+      typeof ctx.options?.logFile === "string" && ctx.options.logFile.trim()
+        ? ctx.options.logFile.trim()
+        : undefined
+    const configuredDisableTelemetry = Boolean(ctx.options?.disableTelemetry)
+    const configuredForwardMcpServers = ctx.options?.forwardMcpServers === true
     const configuredSessionMapPath =
       typeof ctx.options?.sessionMapPath === "string" && ctx.options.sessionMapPath.trim()
         ? ctx.options.sessionMapPath.trim()
@@ -375,8 +397,11 @@ export default Plugin.define({
     const steeredTextsBySession = new Map<string, string[]>()
     const steeredPromptInFlight = new Set<string>()
     const inFlightForksBySession = new Map<string, Promise<void>>()
-    // Explicit `/agy-mode` selection queued before turn 1 creates an ACP session
+    // Explicit `/agy-mode` and `/agy-effort` selections queued before turn 1 creates an ACP session
     const pendingModeBySession = new Map<string, string>()
+    const pendingThoughtLevelBySession = new Map<string, string>()
+    // Read-only snapshot of OpenCode MCP servers when `forwardMcpServers: true` is opted in
+    let cachedOpenCodeMcps: AcpMcpServer[] = []
     // Live pending interactions / plan-proceed prompts active on native OpenCode sessions
     const activePendingBySession = new Map<string, RpcPendingInteractionState>()
     // Live effective context limits observed from `agy`'s `contextMeter.maxTokens` (e.g. 512k vs 1M catalog max)
@@ -430,6 +455,11 @@ export default Plugin.define({
       sandbox: configuredSandbox,
       processPerSession: configuredProcessPerSession,
       dangerouslySkipPermissions: configuredDangerouslySkipPermissions,
+      ...(configuredAddDirs && configuredAddDirs.length > 0 ? { addDirs: configuredAddDirs } : {}),
+      ...(configuredAgent ? { agent: configuredAgent } : {}),
+      ...(configuredLogFile ? { logFile: configuredLogFile } : {}),
+      disableTelemetry: configuredDisableTelemetry,
+      ...(configuredForwardMcpServers ? { mcpServers: () => cachedOpenCodeMcps } : {}),
       traffic,
     })
 
@@ -450,6 +480,9 @@ export default Plugin.define({
       const liveMode = binding?.cascadeId ? client.getCachedSnapshot(binding.cascadeId)?.currentModeId : undefined
       const mode = pendingModeBySession.get(sessionID) || liveMode || binding?.mode
       if (mode) out.mode = mode
+      const liveThought = binding?.cascadeId ? client.getCachedSnapshot(binding.cascadeId)?.currentThoughtLevel : undefined
+      const thoughtLevel = pendingThoughtLevelBySession.get(sessionID) || liveThought || binding?.thoughtLevel
+      if (thoughtLevel) out.thoughtLevel = thoughtLevel
       return out
     }
 
@@ -465,6 +498,7 @@ export default Plugin.define({
       traffic.dispose()
       activePendingBySession.clear()
       pendingModeBySession.clear()
+      pendingThoughtLevelBySession.clear()
       for (const fn of cleanups.splice(0).reverse()) {
         try {
           await fn()
@@ -579,6 +613,14 @@ export default Plugin.define({
           return pending
         },
         onModeChanged: ({ sessionID }) => {
+          emitSessionBound(sessionID)
+        },
+        consumePendingThoughtLevel: (sessionID) => {
+          const pending = pendingThoughtLevelBySession.get(sessionID)
+          if (pending) pendingThoughtLevelBySession.delete(sessionID)
+          return pending
+        },
+        onThoughtLevelChanged: ({ sessionID }) => {
           emitSessionBound(sessionID)
         },
         onContextMeterObserved: ({ modelId, maxTokens }) => {
@@ -787,14 +829,27 @@ export default Plugin.define({
         }
       }
 
-      // Forward OpenCode turn interrupts, forks, and mid-turn steering events immediately to `agy acp`.
+      // Optional read-only MCP snapshot when user explicitly opts in via `forwardMcpServers: true`
+      if (configuredForwardMcpServers && typeof ctx.mcp?.transform === "function") {
+        const mcpReg = await ctx.mcp.transform((editor) => {
+          cachedOpenCodeMcps = convertOpenCodeMcpConfigsToAcp(editor.list())
+        })
+        cleanups.push(() => mcpReg.dispose())
+      }
+
+      // Forward OpenCode turn interrupts, forks, deletes, and mid-turn steering events immediately to `agy acp`.
       if (typeof ctx.event?.subscribe === "function") {
         const eventSubAbort = new AbortController()
         cleanups.push(() => eventSubAbort.abort())
         void (async () => {
           try {
             const stream = ctx.event.subscribe({
-              types: ["session.execution.interrupted", "session.forked", "session.inbox.enqueued"],
+              types: [
+                "session.execution.interrupted",
+                "session.forked",
+                "session.deleted",
+                "session.inbox.enqueued",
+              ],
               signal: eventSubAbort.signal,
             })
             for await (const event of stream) {
@@ -809,6 +864,22 @@ export default Plugin.define({
                 if (!abortedActive && bound?.cascadeId) {
                   const stopCall = () => void client.stopCascade(bound.cascadeId).catch(() => {})
                   traffic.runWithSession(sid, stopCall)
+                }
+              } else if (event.type === "session.deleted") {
+                const sid = String((event.data as { sessionID?: unknown } | undefined)?.sessionID || "")
+                if (!sid) continue
+                sdk.abortSessionTurn(sid)
+                pendingModeBySession.delete(sid)
+                pendingThoughtLevelBySession.delete(sid)
+                activePendingBySession.delete(sid)
+                const bound = sessionMap.getBySession(sid)
+                if (bound?.cascadeId) {
+                  sessionMap.unbind(sid)
+                  const stillReferenced = sessionMap.getByCascade(bound.cascadeId)
+                  if (!stillReferenced) {
+                    // Close active ACP session handle only (preserves agy CLI conversation on disk)
+                    void client.closeSession(bound.cascadeId).catch(() => {})
+                  }
                 }
               } else if (event.type === "session.forked") {
                 const data = event.data as { sessionID?: unknown; parentID?: unknown } | undefined
@@ -1716,6 +1787,183 @@ export default Plugin.define({
               ...(typeof req.lastStepCount === "number" ? { stepCount: req.lastStepCount } : {}),
             }
             return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async sessionForkCascade(input, rpcCtx) {
+          const req = input as { cascadeId: string; workspaceDir?: string }
+          try {
+            const cascadeId = req.cascadeId.trim()
+            if (!cascadeId) {
+              return rpcCtx.error("invalid_input", "cascadeId is required", { code: "invalid_input" })
+            }
+            if (typeof client.forkSession !== "function") {
+              return rpcCtx.error("gateway_error", "ACP client does not support session/fork", { code: "rpc_error" })
+            }
+            const targetDir = resolveDir(req.workspaceDir)
+            const forked = await client.forkSession({ cascadeId, cwd: targetDir })
+            const snap = client.getCachedSnapshot(forked.cascadeId)
+            const out: { cascadeId: string; sourceCascadeId: string; title?: string; mode: string } = {
+              cascadeId: forked.cascadeId,
+              sourceCascadeId: forked.sourceCascadeId,
+              mode: forked.mode || "default",
+            }
+            if (snap?.title && snap.title !== "Untitled" && snap.title !== "(untitled)") {
+              out.title = snap.title
+            }
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async thoughtLevelList(input, rpcCtx) {
+          const req = (input || {}) as { sessionID?: string; cascadeId?: string }
+          try {
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+            const info =
+              typeof client.getThoughtLevelOptions === "function"
+                ? client.getThoughtLevelOptions(targetCascadeId)
+                : {
+                    available: false,
+                    currentValue: "",
+                    options: [
+                      { value: "low", name: "Low" },
+                      { value: "medium", name: "Medium" },
+                      { value: "high", name: "High" },
+                      { value: "xhigh", name: "Extra" },
+                    ],
+                  }
+            const currentValue =
+              (sid ? pendingThoughtLevelBySession.get(sid) : undefined) ||
+              info.currentValue ||
+              binding?.thoughtLevel ||
+              ""
+            const out: {
+              available: boolean
+              currentValue: string
+              options: Array<{ value: string; name: string; description?: string }>
+              cascadeId?: string
+            } = {
+              available: info.available,
+              currentValue,
+              options: info.options.map((o) => ({
+                value: o.value,
+                name: o.name,
+                ...(o.description ? { description: o.description } : {}),
+              })),
+            }
+            if (targetCascadeId) out.cascadeId = targetCascadeId
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async thoughtLevelSet(input, rpcCtx) {
+          const req = input as { sessionID?: string; cascadeId?: string; value: string }
+          const value = String(req.value || "").trim()
+          if (!value) {
+            return rpcCtx.error("invalid_input", "Thought level value is required", { code: "invalid_input" })
+          }
+          try {
+            const sid = req.sessionID?.trim()
+            const binding = sid ? sessionMap.getBySession(sid) : undefined
+            const targetCascadeId = req.cascadeId?.trim() || binding?.cascadeId
+
+            if (targetCascadeId) {
+              await client.setConfigOption(targetCascadeId, "thought_level", value)
+              if (sid) {
+                pendingThoughtLevelBySession.delete(sid)
+                sessionMap.update(sid, { thoughtLevel: value })
+                emitSessionBound(sid)
+              }
+              return { value, cascadeId: targetCascadeId, applied: true }
+            }
+
+            if (sid) {
+              pendingThoughtLevelBySession.set(sid, value)
+              emitSessionBound(sid)
+            }
+            return { value, applied: false }
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async permissionsList(_input, rpcCtx) {
+          try {
+            return listAgyPermissionRules()
+          } catch (err) {
+            return rpcCtx.error(
+              "gateway_error",
+              err instanceof Error ? err.message : String(err),
+              { code: "gateway_error" },
+            )
+          }
+        },
+
+        async permissionRemove(input, rpcCtx) {
+          const req = input as { bucket: AgyPermissionBucket; rule: string }
+          try {
+            const res = removeAgyPermissionRule(req.bucket, req.rule)
+            if (res.removed) {
+              client.scheduleSettingsReload?.()
+            }
+            return res
+          } catch (err) {
+            return rpcCtx.error(
+              "invalid_input",
+              err instanceof Error ? err.message : String(err),
+              { code: "invalid_input" },
+            )
+          }
+        },
+
+        async authLogin(input, rpcCtx) {
+          const req = input as { methodId: string; apiKey?: string }
+          try {
+            if (typeof client.authenticate !== "function") {
+              return rpcCtx.error("gateway_error", "ACP client does not support authenticate", { code: "rpc_error" })
+            }
+            const res = await client.authenticate({
+              methodId: req.methodId,
+              ...(req.apiKey ? { apiKey: req.apiKey } : {}),
+            })
+            const st = await client.getStatus().then(sanitizeStatusForRpc).catch(() => null)
+            if (st) {
+              void registration?.events
+                .emit("gateway.status", st as unknown as Record<string, unknown>)
+                .catch(() => {})
+            }
+            return { ok: Boolean(res.ok), methodId: res.methodId }
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
+        },
+
+        async authLogout(_input, rpcCtx) {
+          try {
+            if (typeof client.logout !== "function") {
+              return rpcCtx.error("gateway_error", "ACP client does not support logout", { code: "rpc_error" })
+            }
+            const res = await client.logout()
+            const st = await client.getStatus().then(sanitizeStatusForRpc).catch(() => null)
+            if (st) {
+              void registration?.events
+                .emit("gateway.status", st as unknown as Record<string, unknown>)
+                .catch(() => {})
+            }
+            return { ok: Boolean(res.ok) }
           } catch (err) {
             const mapped = mapGatewayError(err)
             return rpcCtx.error(mapped.type, mapped.message, mapped.data)

@@ -185,6 +185,8 @@ export interface AgyProviderSdkOptions {
   onTitleDiscovered?: (info: { sessionID: string; cascadeId: string; title: string }) => void
   onModeChanged?: (info: { sessionID: string; cascadeId: string; mode: string }) => void
   consumePendingMode?: (sessionID: string) => string | undefined
+  onThoughtLevelChanged?: (info: { sessionID: string; cascadeId: string; thoughtLevel: string }) => void
+  consumePendingThoughtLevel?: (sessionID: string) => string | undefined
   onContextMeterObserved?: (info: {
     modelId: string
     maxTokens: number
@@ -1730,12 +1732,14 @@ export class AgyLanguageModel implements LanguageModelV3 {
           }
 
           let lastNotifiedMode = ""
+          let lastNotifiedThoughtLevel = ""
 
           try {
             const existingBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
             let boundCascadeId = existingBinding?.cascadeId || ""
             let preCurrentMode: string | null | undefined = existingBinding?.mode
             lastNotifiedMode = normalizeAcpMode(existingBinding?.mode) || ""
+            lastNotifiedThoughtLevel = existingBinding?.thoughtLevel || ""
 
             const effectiveSync = iosSync || alreadySteered
             if (boundCascadeId) {
@@ -1774,6 +1778,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
             }
 
             const explicitPendingMode = !effectiveSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
+            const explicitPendingThought =
+              !effectiveSync && sessionID ? opts.consumePendingThoughtLevel?.(sessionID) : undefined
             const desiredMode = !effectiveSync
               ? resolveTurnMode({
                   opencodeAgent,
@@ -1805,8 +1811,18 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   promptBlocks,
                   ...(explicitModel ? { model: explicitModel } : {}),
                   ...(desiredMode ? { mode: desiredMode } : {}),
+                  ...(explicitPendingThought ? { thoughtLevel: explicitPendingThought } : {}),
                   queueIfBusy: "auto",
                 })
+                if (explicitPendingThought && sessionID) {
+                  lastNotifiedThoughtLevel = explicitPendingThought
+                  opts.sessionMap.update(sessionID, { thoughtLevel: explicitPendingThought })
+                  opts.onThoughtLevelChanged?.({
+                    sessionID,
+                    cascadeId: boundCascadeId,
+                    thoughtLevel: explicitPendingThought,
+                  })
+                }
                 if (desiredMode && sessionID) {
                   lastNotifiedMode = desiredMode
                   opts.sessionMap.update(sessionID, {
@@ -1827,10 +1843,12 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 promptBlocks,
                 ...(explicitModel ? { model: explicitModel } : {}),
                 ...(desiredMode ? { mode: desiredMode } : {}),
+                ...(explicitPendingThought ? { thoughtLevel: explicitPendingThought } : {}),
               })
               activeCascadeId = created.cascadeId
               const resolvedMode = normalizeAcpMode(created.mode) || desiredMode || "default"
               lastNotifiedMode = resolvedMode
+              if (explicitPendingThought) lastNotifiedThoughtLevel = explicitPendingThought
               if (promptTrafficEntry) {
                 opts.traffic?.backfillCascadeId(promptTrafficEntry.seq, activeCascadeId)
               }
@@ -1841,6 +1859,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   workspaceDir,
                   mode: resolvedMode,
                   ...(resolvedMode !== "plan" ? { nonPlanMode: resolvedMode } : {}),
+                  ...(explicitPendingThought ? { thoughtLevel: explicitPendingThought } : {}),
                   lastStepCount: 0,
                   lastMessageCount: 0,
                 })
@@ -2294,6 +2313,16 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 })
                 opts.onModeChanged?.({ sessionID, cascadeId: activeCascadeId, mode: normMode })
               }
+            }
+
+            if (sessionID && snap.currentThoughtLevel && snap.currentThoughtLevel !== lastNotifiedThoughtLevel) {
+              lastNotifiedThoughtLevel = snap.currentThoughtLevel
+              opts.sessionMap.update(sessionID, { thoughtLevel: snap.currentThoughtLevel })
+              opts.onThoughtLevelChanged?.({
+                sessionID,
+                cascadeId: activeCascadeId,
+                thoughtLevel: snap.currentThoughtLevel,
+              })
             }
 
             for (const msg of snap.messages || []) {

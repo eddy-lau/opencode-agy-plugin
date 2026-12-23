@@ -240,6 +240,16 @@ var UsageResponseSchema = {
   required: ["groups", "fetchedAt"],
   additionalProperties: false
 };
+var AuthMethodSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    description: { type: "string" }
+  },
+  required: ["id", "name"],
+  additionalProperties: false
+};
 var AgyRpc = {
   id: "agy",
   methods: {
@@ -259,6 +269,9 @@ var AgyRpc = {
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
           skipPermissions: { type: "boolean" },
+          tierName: { type: "string" },
+          canLogout: { type: "boolean" },
+          authMethods: { type: "array", items: AuthMethodSchema },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" }
         },
@@ -504,6 +517,7 @@ var AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          thoughtLevel: { type: "string" },
           skipPermissions: { type: "boolean" }
         },
         additionalProperties: false
@@ -806,6 +820,165 @@ var AgyRpc = {
       },
       errors: CommonErrors
     },
+    sessionForkCascade: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" }
+        },
+        required: ["cascadeId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          sourceCascadeId: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" }
+        },
+        required: ["cascadeId", "sourceCascadeId", "mode"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    thoughtLevelList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" }
+        },
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          available: { type: "boolean" },
+          currentValue: { type: "string" },
+          options: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                value: { type: "string" },
+                name: { type: "string" },
+                description: { type: "string" }
+              },
+              required: ["value", "name"],
+              additionalProperties: false
+            }
+          },
+          cascadeId: { type: "string" }
+        },
+        required: ["available", "currentValue", "options"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    thoughtLevelSet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          value: { type: "string" }
+        },
+        required: ["value"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          value: { type: "string" },
+          cascadeId: { type: "string" },
+          applied: { type: "boolean" }
+        },
+        required: ["value", "applied"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    permissionsList: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          allow: { type: "array", items: { type: "string" } },
+          deny: { type: "array", items: { type: "string" } },
+          ask: { type: "array", items: { type: "string" } }
+        },
+        required: ["path", "allow", "deny", "ask"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    permissionRemove: {
+      input: {
+        type: "object",
+        properties: {
+          bucket: { type: "string", enum: ["allow", "deny", "ask"] },
+          rule: { type: "string" }
+        },
+        required: ["bucket", "rule"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          removed: { type: "boolean" },
+          bucket: { type: "string", enum: ["allow", "deny", "ask"] },
+          rule: { type: "string" },
+          path: { type: "string" }
+        },
+        required: ["removed", "bucket", "rule", "path"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    authLogin: {
+      input: {
+        type: "object",
+        properties: {
+          methodId: { type: "string" },
+          apiKey: { type: "string" }
+        },
+        required: ["methodId"],
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          methodId: { type: "string" }
+        },
+        required: ["ok", "methodId"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
+    authLogout: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" }
+        },
+        required: ["ok"],
+        additionalProperties: false
+      },
+      errors: CommonErrors
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -868,6 +1041,9 @@ var AgyRpc = {
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
           skipPermissions: { type: "boolean" },
+          tierName: { type: "string" },
+          canLogout: { type: "boolean" },
+          authMethods: { type: "array", items: AuthMethodSchema },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" }
         },
@@ -883,6 +1059,7 @@ var AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          thoughtLevel: { type: "string" },
           skipPermissions: { type: "boolean" }
         },
         additionalProperties: false
@@ -913,6 +1090,29 @@ var AgyRpc = {
     }
   }
 };
+
+// src/ui/clipboard.ts
+import { spawnSync } from "child_process";
+function copyToClipboard(text) {
+  const candidates = process.platform === "darwin" ? [["pbcopy", []]] : process.platform === "win32" ? [["clip", []]] : [
+    ["wl-copy", []],
+    ["xclip", ["-selection", "clipboard"]],
+    ["xsel", ["--clipboard", "--input"]]
+  ];
+  for (const [cmd, args] of candidates) {
+    try {
+      const res = spawnSync(cmd, args, {
+        input: text,
+        encoding: "utf8",
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: 1500
+      });
+      if (res.status === 0)
+        return true;
+    } catch {}
+  }
+  return false;
+}
 
 // src/ui/history-import.ts
 var ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -1210,6 +1410,13 @@ function createTypedAgyRpc(client, getLocation) {
     sessionAttachNative: (input = {}) => raw.sessionAttachNative(input, opts()),
     sessionHistoryPrepare: (input) => raw.sessionHistoryPrepare(input, opts()),
     sessionBindImported: (input) => raw.sessionBindImported(input, opts()),
+    sessionForkCascade: (input) => raw.sessionForkCascade(input, opts()),
+    thoughtLevelList: (input = {}) => raw.thoughtLevelList(input, opts()),
+    thoughtLevelSet: (input) => raw.thoughtLevelSet(input, opts()),
+    permissionsList: () => raw.permissionsList({}, opts()),
+    permissionRemove: (input) => raw.permissionRemove(input, opts()),
+    authLogin: (input) => raw.authLogin(input, opts()),
+    authLogout: () => raw.authLogout({}, opts()),
     sessionBindingGet: (input = {}) => raw.sessionBindingGet(input, opts()),
     skipPermissionsSet: (input) => raw.skipPermissionsSet(input, opts()),
     trafficList: (input = {}) => raw.trafficList(input, opts()),
@@ -1438,29 +1645,6 @@ import { setProp as _$setProp2 } from "@opentui/solid";
 import { createElement as _$createElement2 } from "@opentui/solid";
 import { usePlugin as usePlugin2 } from "@opencode/plugin/tui";
 import { For, Show as Show2, createEffect as createEffect2, createSignal as createSignal2, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
-
-// src/ui/clipboard.ts
-import { spawnSync } from "child_process";
-function copyToClipboard(text) {
-  const candidates = process.platform === "darwin" ? [["pbcopy", []]] : process.platform === "win32" ? [["clip", []]] : [
-    ["wl-copy", []],
-    ["xclip", ["-selection", "clipboard"]],
-    ["xsel", ["--clipboard", "--input"]]
-  ];
-  for (const [cmd, args] of candidates) {
-    try {
-      const res = spawnSync(cmd, args, {
-        input: text,
-        encoding: "utf8",
-        stdio: ["pipe", "ignore", "ignore"],
-        timeout: 1500
-      });
-      if (res.status === 0)
-        return true;
-    } catch {}
-  }
-  return false;
-}
 
 // src/ui/usage-format.ts
 function shortenUsageGroupName(name) {
@@ -1947,6 +2131,7 @@ function AgySidebarSlot(props) {
   const restoreClick = createClickHandlers(() => void restorePermissions());
   const copyClick = createClickHandlers(() => void copyAttachCmd());
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"));
+  const effortClick = createClickHandlers(() => context.keymap.dispatch("agy.effort"));
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
   const usageRefreshClick = createClickHandlers(() => void fetchSharedUsage(context, {
     force: true,
@@ -1960,16 +2145,18 @@ function AgySidebarSlot(props) {
     return context.theme.text.feedback.success.base;
   };
   const usageHeaderLabel = () => {
+    const tier = sharedStatus()?.tierName;
+    const tierSuffix = tier ? ` \xB7 ${tier}` : "";
     if (usageLoading())
-      return "Usage \u2026";
+      return `Usage \u2026${tierSuffix}`;
     if (usageError() && sharedUsage())
-      return "Usage \u21BB (stale)";
-    return "Usage \u21BB";
+      return `Usage \u21BB (stale)${tierSuffix}`;
+    return `Usage \u21BB${tierSuffix}`;
   };
   return (() => {
-    var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text"), _el$12 = _$createElement2("box"), _el$13 = _$createElement2("box"), _el$14 = _$createElement2("text");
+    var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text"), _el$14 = _$createElement2("box"), _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
     _$insertNode2(_el$3, _el$4);
-    _$insertNode2(_el$3, _el$12);
+    _$insertNode2(_el$3, _el$14);
     _$setProp2(_el$3, "flexDirection", "column");
     _$setProp2(_el$3, "paddingLeft", 1);
     _$setProp2(_el$3, "paddingRight", 1);
@@ -1999,29 +2186,29 @@ function AgySidebarSlot(props) {
         });
         return _el$6;
       }
-    }), _el$12);
+    }), _el$14);
     _$insert2(_el$3, _$createComponent2(Show2, {
       get when() {
         return isAgyActive();
       },
       get fallback() {
         return (() => {
-          var _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
-          _$insertNode2(_el$15, _el$16);
-          _$insertNode2(_el$16, _$createTextNode2(`/agy to attach`));
-          _$setProp2(_el$16, "selectable", false);
+          var _el$17 = _$createElement2("box"), _el$18 = _$createElement2("text");
+          _$insertNode2(_el$17, _el$18);
+          _$insertNode2(_el$18, _$createTextNode2(`/agy to attach`));
+          _$setProp2(_el$18, "selectable", false);
           _$effect2((_p$) => {
-            var { onMouseDown: _v$17, onMouseUp: _v$18 } = attachClick, _v$19 = context.theme.text.faint;
-            _v$17 !== _p$.e && (_p$.e = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.e));
-            _v$18 !== _p$.t && (_p$.t = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.t));
-            _v$19 !== _p$.a && (_p$.a = _$setProp2(_el$16, "fg", _v$19, _p$.a));
+            var { onMouseDown: _v$20, onMouseUp: _v$21 } = attachClick, _v$22 = context.theme.text.faint;
+            _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$17, "onMouseDown", _v$20, _p$.e));
+            _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$17, "onMouseUp", _v$21, _p$.t));
+            _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$18, "fg", _v$22, _p$.a));
             return _p$;
           }, {
             e: undefined,
             t: undefined,
             a: undefined
           });
-          return _el$15;
+          return _el$17;
         })();
       },
       get children() {
@@ -2030,22 +2217,22 @@ function AgySidebarSlot(props) {
             return binding()?.cascadeId;
           },
           children: (cid) => (() => {
-            var _el$18 = _$createElement2("box"), _el$19 = _$createElement2("text");
-            _$insertNode2(_el$18, _el$19);
-            _$setProp2(_el$19, "selectable", false);
-            _$insert2(_el$19, () => `session ${cid().slice(0, 8)} (click to copy)`);
+            var _el$20 = _$createElement2("box"), _el$21 = _$createElement2("text");
+            _$insertNode2(_el$20, _el$21);
+            _$setProp2(_el$21, "selectable", false);
+            _$insert2(_el$21, () => `session ${cid().slice(0, 8)} (click to copy)`);
             _$effect2((_p$) => {
-              var { onMouseDown: _v$20, onMouseUp: _v$21 } = copyClick, _v$22 = context.theme.text.muted;
-              _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$18, "onMouseDown", _v$20, _p$.e));
-              _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$18, "onMouseUp", _v$21, _p$.t));
-              _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$19, "fg", _v$22, _p$.a));
+              var { onMouseDown: _v$23, onMouseUp: _v$24 } = copyClick, _v$25 = context.theme.text.muted;
+              _v$23 !== _p$.e && (_p$.e = _$setProp2(_el$20, "onMouseDown", _v$23, _p$.e));
+              _v$24 !== _p$.t && (_p$.t = _$setProp2(_el$20, "onMouseUp", _v$24, _p$.t));
+              _v$25 !== _p$.a && (_p$.a = _$setProp2(_el$21, "fg", _v$25, _p$.a));
               return _p$;
             }, {
               e: undefined,
               t: undefined,
               a: undefined
             });
-            return _el$18;
+            return _el$20;
           })()
         }), (() => {
           var _el$9 = _$createElement2("box"), _el$0 = _$createElement2("text");
@@ -2067,10 +2254,10 @@ function AgySidebarSlot(props) {
         })(), (() => {
           var _el$1 = _$createElement2("box"), _el$10 = _$createElement2("text");
           _$insertNode2(_el$1, _el$10);
-          _$insertNode2(_el$10, _$createTextNode2(`open /agy-traffic`));
           _$setProp2(_el$10, "selectable", false);
+          _$insert2(_el$10, () => `effort: ${binding()?.thoughtLevel || "default"} (/agy-effort)`);
           _$effect2((_p$) => {
-            var { onMouseDown: _v$0, onMouseUp: _v$1 } = trafficClick, _v$10 = context.theme.text.faint;
+            var { onMouseDown: _v$0, onMouseUp: _v$1 } = effortClick, _v$10 = context.theme.text.faint;
             _v$0 !== _p$.e && (_p$.e = _$setProp2(_el$1, "onMouseDown", _v$0, _p$.e));
             _v$1 !== _p$.t && (_p$.t = _$setProp2(_el$1, "onMouseUp", _v$1, _p$.t));
             _v$10 !== _p$.a && (_p$.a = _$setProp2(_el$10, "fg", _v$10, _p$.a));
@@ -2081,17 +2268,34 @@ function AgySidebarSlot(props) {
             a: undefined
           });
           return _el$1;
+        })(), (() => {
+          var _el$11 = _$createElement2("box"), _el$12 = _$createElement2("text");
+          _$insertNode2(_el$11, _el$12);
+          _$insertNode2(_el$12, _$createTextNode2(`open /agy-traffic`));
+          _$setProp2(_el$12, "selectable", false);
+          _$effect2((_p$) => {
+            var { onMouseDown: _v$11, onMouseUp: _v$12 } = trafficClick, _v$13 = context.theme.text.faint;
+            _v$11 !== _p$.e && (_p$.e = _$setProp2(_el$11, "onMouseDown", _v$11, _p$.e));
+            _v$12 !== _p$.t && (_p$.t = _$setProp2(_el$11, "onMouseUp", _v$12, _p$.t));
+            _v$13 !== _p$.a && (_p$.a = _$setProp2(_el$12, "fg", _v$13, _p$.a));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined,
+            a: undefined
+          });
+          return _el$11;
         })()];
       }
-    }), _el$12);
-    _$insertNode2(_el$12, _el$13);
-    _$setProp2(_el$12, "flexDirection", "column");
-    _$setProp2(_el$12, "marginTop", 1);
-    _$insertNode2(_el$13, _el$14);
-    _$setProp2(_el$14, "wrapMode", "none");
-    _$setProp2(_el$14, "selectable", false);
-    _$insert2(_el$14, usageHeaderLabel);
-    _$insert2(_el$12, _$createComponent2(Show2, {
+    }), _el$14);
+    _$insertNode2(_el$14, _el$15);
+    _$setProp2(_el$14, "flexDirection", "column");
+    _$setProp2(_el$14, "marginTop", 1);
+    _$insertNode2(_el$15, _el$16);
+    _$setProp2(_el$16, "wrapMode", "none");
+    _$setProp2(_el$16, "selectable", false);
+    _$insert2(_el$16, usageHeaderLabel);
+    _$insert2(_el$14, _$createComponent2(Show2, {
       get when() {
         return sharedUsage();
       },
@@ -2102,32 +2306,32 @@ function AgySidebarSlot(props) {
           },
           get fallback() {
             return (() => {
-              var _el$23 = _$createElement2("text");
-              _$setProp2(_el$23, "wrapMode", "none");
-              _$setProp2(_el$23, "selectable", false);
-              _$insert2(_el$23, () => usageLoading() ? "  fetching quota\u2026" : "  no quota data");
-              _$effect2((_$p) => _$setProp2(_el$23, "fg", context.theme.text.faint, _$p));
-              return _el$23;
+              var _el$25 = _$createElement2("text");
+              _$setProp2(_el$25, "wrapMode", "none");
+              _$setProp2(_el$25, "selectable", false);
+              _$insert2(_el$25, () => usageLoading() ? "  fetching quota\u2026" : "  no quota data");
+              _$effect2((_$p) => _$setProp2(_el$25, "fg", context.theme.text.faint, _$p));
+              return _el$25;
             })();
           },
           get children() {
-            var _el$20 = _$createElement2("box"), _el$21 = _$createElement2("text");
-            _$insertNode2(_el$20, _el$21);
-            _$insertNode2(_el$21, _$createTextNode2(`  unavailable (click to retry)`));
-            _$setProp2(_el$21, "wrapMode", "none");
-            _$setProp2(_el$21, "selectable", false);
+            var _el$22 = _$createElement2("box"), _el$23 = _$createElement2("text");
+            _$insertNode2(_el$22, _el$23);
+            _$insertNode2(_el$23, _$createTextNode2(`  unavailable (click to retry)`));
+            _$setProp2(_el$23, "wrapMode", "none");
+            _$setProp2(_el$23, "selectable", false);
             _$effect2((_p$) => {
-              var { onMouseDown: _v$23, onMouseUp: _v$24 } = usageRefreshClick, _v$25 = context.theme.text.faint;
-              _v$23 !== _p$.e && (_p$.e = _$setProp2(_el$20, "onMouseDown", _v$23, _p$.e));
-              _v$24 !== _p$.t && (_p$.t = _$setProp2(_el$20, "onMouseUp", _v$24, _p$.t));
-              _v$25 !== _p$.a && (_p$.a = _$setProp2(_el$21, "fg", _v$25, _p$.a));
+              var { onMouseDown: _v$26, onMouseUp: _v$27 } = usageRefreshClick, _v$28 = context.theme.text.faint;
+              _v$26 !== _p$.e && (_p$.e = _$setProp2(_el$22, "onMouseDown", _v$26, _p$.e));
+              _v$27 !== _p$.t && (_p$.t = _$setProp2(_el$22, "onMouseUp", _v$27, _p$.t));
+              _v$28 !== _p$.a && (_p$.a = _$setProp2(_el$23, "fg", _v$28, _p$.a));
               return _p$;
             }, {
               e: undefined,
               t: undefined,
               a: undefined
             });
-            return _el$20;
+            return _el$22;
           }
         });
       },
@@ -2137,12 +2341,12 @@ function AgySidebarSlot(props) {
         },
         get fallback() {
           return (() => {
-            var _el$24 = _$createElement2("text");
-            _$insertNode2(_el$24, _$createTextNode2(`  no quota limits reported`));
-            _$setProp2(_el$24, "wrapMode", "none");
-            _$setProp2(_el$24, "selectable", false);
-            _$effect2((_$p) => _$setProp2(_el$24, "fg", context.theme.text.faint, _$p));
-            return _el$24;
+            var _el$26 = _$createElement2("text");
+            _$insertNode2(_el$26, _$createTextNode2(`  no quota limits reported`));
+            _$setProp2(_el$26, "wrapMode", "none");
+            _$setProp2(_el$26, "selectable", false);
+            _$effect2((_$p) => _$setProp2(_el$26, "fg", context.theme.text.faint, _$p));
+            return _el$26;
           })();
         },
         get children() {
@@ -2151,71 +2355,71 @@ function AgySidebarSlot(props) {
               return usage().groups;
             },
             children: (group) => (() => {
-              var _el$26 = _$createElement2("box"), _el$27 = _$createElement2("text");
-              _$insertNode2(_el$26, _el$27);
-              _$setProp2(_el$26, "flexDirection", "column");
-              _$setProp2(_el$27, "wrapMode", "none");
-              _$setProp2(_el$27, "selectable", false);
-              _$insert2(_el$27, () => shortenUsageGroupName(group.name));
-              _$insert2(_el$26, _$createComponent2(For, {
+              var _el$28 = _$createElement2("box"), _el$29 = _$createElement2("text");
+              _$insertNode2(_el$28, _el$29);
+              _$setProp2(_el$28, "flexDirection", "column");
+              _$setProp2(_el$29, "wrapMode", "none");
+              _$setProp2(_el$29, "selectable", false);
+              _$insert2(_el$29, () => shortenUsageGroupName(group.name));
+              _$insert2(_el$28, _$createComponent2(For, {
                 get each() {
                   return orderUsageBuckets(group.buckets);
                 },
                 children: (bucket) => {
                   const row = () => formatUsageBucketRow(bucket, usageNowMs());
                   return (() => {
-                    var _el$28 = _$createElement2("box"), _el$29 = _$createElement2("text"), _el$30 = _$createElement2("text");
-                    _$insertNode2(_el$28, _el$29);
-                    _$insertNode2(_el$28, _el$30);
-                    _$setProp2(_el$28, "flexDirection", "row");
-                    _$setProp2(_el$28, "gap", 1);
-                    _$setProp2(_el$29, "wrapMode", "none");
-                    _$setProp2(_el$29, "selectable", false);
-                    _$insert2(_el$29, () => `  ${row().windowLabel}`);
-                    _$setProp2(_el$30, "wrapMode", "none");
-                    _$setProp2(_el$30, "selectable", false);
-                    _$insert2(_el$30, () => `${row().bar} ${row().pctText}`);
-                    _$insert2(_el$28, _$createComponent2(Show2, {
+                    var _el$30 = _$createElement2("box"), _el$31 = _$createElement2("text"), _el$32 = _$createElement2("text");
+                    _$insertNode2(_el$30, _el$31);
+                    _$insertNode2(_el$30, _el$32);
+                    _$setProp2(_el$30, "flexDirection", "row");
+                    _$setProp2(_el$30, "gap", 1);
+                    _$setProp2(_el$31, "wrapMode", "none");
+                    _$setProp2(_el$31, "selectable", false);
+                    _$insert2(_el$31, () => `  ${row().windowLabel}`);
+                    _$setProp2(_el$32, "wrapMode", "none");
+                    _$setProp2(_el$32, "selectable", false);
+                    _$insert2(_el$32, () => `${row().bar} ${row().pctText}`);
+                    _$insert2(_el$30, _$createComponent2(Show2, {
                       get when() {
                         return row().resetText;
                       },
                       children: (reset) => (() => {
-                        var _el$31 = _$createElement2("text");
-                        _$setProp2(_el$31, "wrapMode", "none");
-                        _$setProp2(_el$31, "selectable", false);
-                        _$insert2(_el$31, reset);
-                        _$effect2((_$p) => _$setProp2(_el$31, "fg", context.theme.text.faint, _$p));
-                        return _el$31;
+                        var _el$33 = _$createElement2("text");
+                        _$setProp2(_el$33, "wrapMode", "none");
+                        _$setProp2(_el$33, "selectable", false);
+                        _$insert2(_el$33, reset);
+                        _$effect2((_$p) => _$setProp2(_el$33, "fg", context.theme.text.faint, _$p));
+                        return _el$33;
                       })()
                     }), null);
                     _$effect2((_p$) => {
-                      var _v$26 = context.theme.text.faint, _v$27 = usageHealthColor(row().health);
-                      _v$26 !== _p$.e && (_p$.e = _$setProp2(_el$29, "fg", _v$26, _p$.e));
-                      _v$27 !== _p$.t && (_p$.t = _$setProp2(_el$30, "fg", _v$27, _p$.t));
+                      var _v$29 = context.theme.text.faint, _v$30 = usageHealthColor(row().health);
+                      _v$29 !== _p$.e && (_p$.e = _$setProp2(_el$31, "fg", _v$29, _p$.e));
+                      _v$30 !== _p$.t && (_p$.t = _$setProp2(_el$32, "fg", _v$30, _p$.t));
                       return _p$;
                     }, {
                       e: undefined,
                       t: undefined
                     });
-                    return _el$28;
+                    return _el$30;
                   })();
                 }
               }), null);
-              _$effect2((_$p) => _$setProp2(_el$27, "fg", context.theme.text.muted, _$p));
-              return _el$26;
+              _$effect2((_$p) => _$setProp2(_el$29, "fg", context.theme.text.muted, _$p));
+              return _el$28;
             })()
           });
         }
       })
     }), null);
     _$effect2((_p$) => {
-      var { onMouseDown: _v$11, onMouseUp: _v$12 } = openClick, _v$13 = stateColor(), { onMouseDown: _v$14, onMouseUp: _v$15 } = usageRefreshClick, _v$16 = context.theme.text.muted;
-      _v$11 !== _p$.e && (_p$.e = _$setProp2(_el$4, "onMouseDown", _v$11, _p$.e));
-      _v$12 !== _p$.t && (_p$.t = _$setProp2(_el$4, "onMouseUp", _v$12, _p$.t));
-      _v$13 !== _p$.a && (_p$.a = _$setProp2(_el$5, "fg", _v$13, _p$.a));
-      _v$14 !== _p$.o && (_p$.o = _$setProp2(_el$13, "onMouseDown", _v$14, _p$.o));
-      _v$15 !== _p$.i && (_p$.i = _$setProp2(_el$13, "onMouseUp", _v$15, _p$.i));
-      _v$16 !== _p$.n && (_p$.n = _$setProp2(_el$14, "fg", _v$16, _p$.n));
+      var { onMouseDown: _v$14, onMouseUp: _v$15 } = openClick, _v$16 = stateColor(), { onMouseDown: _v$17, onMouseUp: _v$18 } = usageRefreshClick, _v$19 = context.theme.text.muted;
+      _v$14 !== _p$.e && (_p$.e = _$setProp2(_el$4, "onMouseDown", _v$14, _p$.e));
+      _v$15 !== _p$.t && (_p$.t = _$setProp2(_el$4, "onMouseUp", _v$15, _p$.t));
+      _v$16 !== _p$.a && (_p$.a = _$setProp2(_el$5, "fg", _v$16, _p$.a));
+      _v$17 !== _p$.o && (_p$.o = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.o));
+      _v$18 !== _p$.i && (_p$.i = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.i));
+      _v$19 !== _p$.n && (_p$.n = _$setProp2(_el$16, "fg", _v$19, _p$.n));
       return _p$;
     }, {
       e: undefined,
@@ -2268,24 +2472,24 @@ function AgyHomeFooterSlot() {
       return summaryText();
     },
     get children() {
-      var _el$32 = _$createElement2("box"), _el$33 = _$createElement2("text");
-      _$insertNode2(_el$32, _el$33);
-      _$setProp2(_el$32, "flexShrink", 0);
-      _$setProp2(_el$33, "wrapMode", "none");
-      _$setProp2(_el$33, "selectable", false);
-      _$insert2(_el$33, () => ` \xB7 ${summaryText()}`);
+      var _el$34 = _$createElement2("box"), _el$35 = _$createElement2("text");
+      _$insertNode2(_el$34, _el$35);
+      _$setProp2(_el$34, "flexShrink", 0);
+      _$setProp2(_el$35, "wrapMode", "none");
+      _$setProp2(_el$35, "selectable", false);
+      _$insert2(_el$35, () => ` \xB7 ${summaryText()}`);
       _$effect2((_p$) => {
-        var { onMouseDown: _v$28, onMouseUp: _v$29 } = openClick, _v$30 = fg();
-        _v$28 !== _p$.e && (_p$.e = _$setProp2(_el$32, "onMouseDown", _v$28, _p$.e));
-        _v$29 !== _p$.t && (_p$.t = _$setProp2(_el$32, "onMouseUp", _v$29, _p$.t));
-        _v$30 !== _p$.a && (_p$.a = _$setProp2(_el$33, "fg", _v$30, _p$.a));
+        var { onMouseDown: _v$31, onMouseUp: _v$32 } = openClick, _v$33 = fg();
+        _v$31 !== _p$.e && (_p$.e = _$setProp2(_el$34, "onMouseDown", _v$31, _p$.e));
+        _v$32 !== _p$.t && (_p$.t = _$setProp2(_el$34, "onMouseUp", _v$32, _p$.t));
+        _v$33 !== _p$.a && (_p$.a = _$setProp2(_el$35, "fg", _v$33, _p$.a));
         return _p$;
       }, {
         e: undefined,
         t: undefined,
         a: undefined
       });
-      return _el$32;
+      return _el$34;
     }
   });
 }
@@ -3470,11 +3674,117 @@ var tui_default = Plugin.define({
           footer: formatShortAge(s.lastModifiedTime)
         });
       }
+      const sessionById = new Map(ordered.map((s) => [s.cascadeId, s]));
+      let pendingAction = null;
       const picked = await context.ui.dialog.select({
         title: skipPermsActive ? "Antigravity CLI (agy) Sessions [skip-perms]" : "Antigravity CLI (agy) Sessions",
         placeholder: "Filter sessions by title, repo, or ID\u2026",
-        options
+        options,
+        actions: [{
+          bind: "ctrl+f",
+          title: "Fork",
+          side: "left",
+          selection: "required",
+          onTrigger: (val) => {
+            if (!val || val === PICKER_NEW_VALUE)
+              return;
+            pendingAction = {
+              kind: "fork",
+              cascadeId: val
+            };
+            context.ui.dialog.clear();
+          }
+        }, {
+          bind: "ctrl+y",
+          title: "Copy cmd",
+          side: "left",
+          selection: "required",
+          onTrigger: (val) => {
+            if (!val || val === PICKER_NEW_VALUE)
+              return;
+            const cmd = skipPermsActive ? `agy --dangerously-skip-permissions --resume ${val}` : `agy --resume ${val}`;
+            const ok = copyToClipboard(cmd);
+            context.ui.toast.show({
+              title: "Antigravity",
+              message: ok ? `Copied: ${cmd}` : cmd,
+              variant: ok ? "success" : "info",
+              duration: 2400
+            });
+          }
+        }, {
+          bind: "ctrl+d",
+          title: "Delete",
+          side: "right",
+          selection: "required",
+          onTrigger: (val) => {
+            if (!val || val === PICKER_NEW_VALUE)
+              return;
+            pendingAction = {
+              kind: "delete",
+              cascadeId: val
+            };
+            context.ui.dialog.clear();
+          }
+        }]
       });
+      if (pendingAction) {
+        const act = pendingAction;
+        const target = sessionById.get(act.cascadeId);
+        const short = act.cascadeId.slice(0, 8);
+        if (act.kind === "fork") {
+          try {
+            const forked = await rpc.sessionForkCascade({
+              cascadeId: act.cascadeId,
+              workspaceDir
+            });
+            context.ui.toast.show({
+              title: "Antigravity",
+              message: `Forked ${short} \u2192 ${forked.cascadeId.slice(0, 8)}`,
+              variant: "success",
+              duration: 2400
+            });
+            await openNativeSession(forked.cascadeId);
+          } catch (err) {
+            context.ui.toast.show({
+              title: "Antigravity fork failed",
+              message: formatRpcError(err),
+              variant: "error"
+            });
+          }
+          return;
+        }
+        if (act.kind === "delete") {
+          const confirmed = await context.ui.dialog.confirm({
+            title: "Delete Antigravity conversation?",
+            message: `Permanently remove "${truncate(target?.title || short, 56)}" (${short}) from Antigravity CLI?`,
+            label: {
+              confirm: "Delete",
+              cancel: "Cancel"
+            }
+          });
+          if (confirmed) {
+            try {
+              await rpc.sessionDelete({
+                cascadeId: act.cascadeId
+              });
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Deleted conversation ${short}`,
+                variant: "info",
+                duration: 2400
+              });
+            } catch (err) {
+              context.ui.toast.show({
+                title: "Antigravity delete failed",
+                message: formatRpcError(err),
+                variant: "error"
+              });
+            }
+          }
+          await openSessionPicker();
+          return;
+        }
+      }
       if (!picked)
         return;
       if (picked === PICKER_NEW_VALUE) {
@@ -3633,6 +3943,265 @@ var tui_default = Plugin.define({
       } catch (err) {
         context.ui.toast.show({
           title: "Antigravity mode",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+      }
+    };
+    const handleEffortCommand = async (rawArg) => {
+      const arg = (rawArg ?? "").trim().toLowerCase();
+      const sid = currentSessionID();
+      let info;
+      try {
+        info = await rpc.thoughtLevelList(sid ? {
+          sessionID: sid
+        } : {});
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return;
+      }
+      let chosen = "";
+      if (arg) {
+        const match = info.options.find((o) => o.value.toLowerCase() === arg || o.name.toLowerCase() === arg);
+        chosen = match ? match.value : arg;
+      } else {
+        const picked = await context.ui.dialog.select({
+          title: "Antigravity Thinking Level (thought_level)",
+          placeholder: "Select reasoning effort for this agy session\u2026",
+          current: info.currentValue || undefined,
+          options: info.options.map((o) => ({
+            title: o.value === info.currentValue ? `${o.name} (${o.value}) \xB7 current` : `${o.name} (${o.value})`,
+            value: o.value,
+            ...o.description ? {
+              description: o.description
+            } : {}
+          }))
+        });
+        if (!picked)
+          return;
+        chosen = picked;
+      }
+      try {
+        const res = await rpc.thoughtLevelSet({
+          ...sid ? {
+            sessionID: sid
+          } : {},
+          value: chosen
+        });
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: res.applied ? `Thinking level set to ${res.value}` : `Thinking level queued: ${res.value} (applies on first turn)`,
+          variant: "success",
+          duration: 2400
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+      }
+    };
+    const handlePermissionsCommand = async () => {
+      let rules;
+      try {
+        rules = await rpc.permissionsList();
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return;
+      }
+      const options = [];
+      for (const r of rules.allow) {
+        options.push({
+          title: r,
+          value: `allow:${r}`,
+          category: "Allow",
+          description: "Select to remove rule"
+        });
+      }
+      for (const r of rules.deny) {
+        options.push({
+          title: r,
+          value: `deny:${r}`,
+          category: "Deny",
+          description: "Select to remove rule"
+        });
+      }
+      for (const r of rules.ask) {
+        options.push({
+          title: r,
+          value: `ask:${r}`,
+          category: "Ask",
+          description: "Select to remove rule"
+        });
+      }
+      if (options.length === 0) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: `No saved allow/deny/ask rules in ${rules.path}`,
+          variant: "info",
+          duration: 3000
+        });
+        return;
+      }
+      const picked = await context.ui.dialog.select({
+        title: `Antigravity Permissions (${options.length} rules)`,
+        placeholder: `Filter rules in ${rules.path} (Enter to remove)\u2026`,
+        options
+      });
+      if (!picked)
+        return;
+      const sep = picked.indexOf(":");
+      const bucket = picked.slice(0, sep);
+      const rule = picked.slice(sep + 1);
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Remove permission rule?",
+        message: `Remove "${rule}" from permissions.${bucket} in ${rules.path}?`,
+        label: {
+          confirm: "Remove",
+          cancel: "Cancel"
+        }
+      });
+      if (!confirmed) {
+        await handlePermissionsCommand();
+        return;
+      }
+      try {
+        const res = await rpc.permissionRemove({
+          bucket,
+          rule
+        });
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: res.removed ? `Removed ${rule} from ${bucket} (agy acp will reload when idle)` : `Rule "${rule}" was not found`,
+          variant: res.removed ? "success" : "info",
+          duration: 2800
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+      }
+      await handlePermissionsCommand();
+    };
+    const handleLoginCommand = async (rawArg) => {
+      const arg = (rawArg ?? "").trim().toLowerCase();
+      let st;
+      try {
+        st = await rpc.status();
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity login",
+          message: formatRpcError(err),
+          variant: "error"
+        });
+        return;
+      }
+      const methods = st.authMethods && st.authMethods.length > 0 ? st.authMethods : [{
+        id: "oauth-personal",
+        name: "Continue with Google",
+        description: "Sign in with Google in your browser"
+      }, {
+        id: "gemini-api-key",
+        name: "Gemini API key",
+        description: "Authenticate using a Gemini Developer API key"
+      }, {
+        id: "agent-platform",
+        name: "Gemini Enterprise Agent Platform",
+        description: "Use Application Default Credentials"
+      }];
+      let methodId = "";
+      if (arg) {
+        const match = methods.find((m) => m.id.toLowerCase() === arg || m.name.toLowerCase().includes(arg));
+        methodId = match ? match.id : arg;
+      } else {
+        const picked = await context.ui.dialog.select({
+          title: "Antigravity Sign In (agy acp)",
+          placeholder: "Choose authentication method (SSH? Run `agy acp --login` in a terminal)\u2026",
+          options: methods.map((m) => ({
+            title: `${m.name} (${m.id})`,
+            value: m.id,
+            ...m.description ? {
+              description: m.description
+            } : {}
+          }))
+        });
+        if (!picked)
+          return;
+        methodId = picked;
+      }
+      let apiKey;
+      if (methodId === "gemini-api-key") {
+        const typed = await context.ui.dialog.prompt({
+          title: "Gemini API Key",
+          description: "Leave blank to use GEMINI_API_KEY from the environment",
+          placeholder: "Paste Gemini API key (optional)\u2026"
+        });
+        if (typed === undefined)
+          return;
+        if (typed.trim())
+          apiKey = typed.trim();
+      }
+      context.ui.toast.show({
+        title: "Antigravity login",
+        message: `Authenticating via ${methodId}\u2026`,
+        variant: "info",
+        duration: 3000
+      });
+      try {
+        await rpc.authLogin({
+          methodId,
+          ...apiKey ? {
+            apiKey
+          } : {}
+        });
+        context.ui.toast.show({
+          title: "Antigravity login",
+          message: `Signed in via ${methodId}`,
+          variant: "success",
+          duration: 2800
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity login failed",
+          message: `${formatRpcError(err)} (over SSH, run \`agy acp --login\`)`,
+          variant: "error",
+          duration: 4500
+        });
+      }
+    };
+    const handleLogoutCommand = async () => {
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Sign out of Antigravity?",
+        message: "Clear cached Antigravity CLI credentials via official ACP `logout`?",
+        label: {
+          confirm: "Sign out",
+          cancel: "Cancel"
+        }
+      });
+      if (!confirmed)
+        return;
+      try {
+        await rpc.authLogout();
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: "Signed out of Antigravity CLI (run /agy-login to sign back in)",
+          variant: "info",
+          duration: 3000
+        });
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity logout failed",
           message: formatRpcError(err),
           variant: "error"
         });
@@ -4310,6 +4879,49 @@ var tui_default = Plugin.define({
           arguments: true
         },
         run: (input) => void handleTrafficCommand(input)
+      }, {
+        id: "agy.effort",
+        title: "Antigravity: set thinking level (thought_level)",
+        group: "Antigravity",
+        description: "Pick or set official ACP reasoning effort (low / medium / high / xhigh)",
+        palette: true,
+        slash: {
+          name: "agy-effort",
+          aliases: ["agy-thought"],
+          arguments: true
+        },
+        run: (input) => void handleEffortCommand(input)
+      }, {
+        id: "agy.permissions",
+        title: "Antigravity: manage saved permission rules",
+        group: "Antigravity",
+        description: "View and remove allow / deny / ask rules from ~/.gemini/antigravity-cli/settings.json",
+        palette: true,
+        slash: {
+          name: "agy-permissions"
+        },
+        run: () => void handlePermissionsCommand()
+      }, {
+        id: "agy.login",
+        title: "Antigravity: sign in (ACP authenticate)",
+        group: "Antigravity",
+        description: "Authenticate Antigravity CLI via official ACP authenticate (Google OAuth / API key / Enterprise)",
+        palette: true,
+        slash: {
+          name: "agy-login",
+          arguments: true
+        },
+        run: (input) => void handleLoginCommand(input)
+      }, {
+        id: "agy.logout",
+        title: "Antigravity: sign out (ACP logout)",
+        group: "Antigravity",
+        description: "Sign out and clear cached Antigravity CLI credentials via official ACP logout",
+        palette: true,
+        slash: {
+          name: "agy-logout"
+        },
+        run: () => void handleLogoutCommand()
       }]
     }));
     return () => {

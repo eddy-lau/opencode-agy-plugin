@@ -34,6 +34,7 @@ const VALID_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{4,127}$/;
  *   agent?: string,
  *   logFile?: string,
  *   disableTelemetry?: boolean,
+ *   mcpServers?: Array<Record<string, unknown>> | (() => Array<Record<string, unknown>>),
  *   clientName?: string,
  *   clientVersion?: string,
  *   requestTimeoutMs?: number,
@@ -46,6 +47,10 @@ export function createAcpClient(options = {}) {
   const env = options.env || process.env;
   const agyBin = resolveAgyBin(options.agyBin, env);
   const defaultCwd = canonicalizePath(options.cwd || process.cwd());
+  const configuredAddDirs = Array.isArray(options.addDirs)
+    ? [...new Set(options.addDirs.map((d) => String(d || "").trim()).filter(Boolean).map((d) => canonicalizePath(d)))]
+    : [];
+  const mcpServersSource = options.mcpServers;
   const execFileFn =
     options.execFileFn ||
     ((file, args, opts) =>
@@ -189,6 +194,48 @@ export function createAcpClient(options = {}) {
     return defaultCwd;
   }
 
+  function resolveSessionMcpServers() {
+    let raw = [];
+    if (typeof mcpServersSource === "function") {
+      try {
+        const res = mcpServersSource();
+        if (Array.isArray(res)) raw = res;
+      } catch {
+        raw = [];
+      }
+    } else if (Array.isArray(mcpServersSource)) {
+      raw = mcpServersSource;
+    }
+    if (raw.length === 0) return [];
+    const caps = transport.agentCapabilities || {};
+    const supportsHttp = Boolean(caps.mcpCapabilities?.http ?? caps.mcp_capabilities?.http ?? true);
+    return raw.filter((s) => {
+      if (!s || typeof s !== "object") return false;
+      if (s.type === "http" && !supportsHttp) return false;
+      return true;
+    });
+  }
+
+  function resolveAdditionalDirectories(primaryCwd, extraDirs) {
+    const caps = transport.agentCapabilities || {};
+    const sessionCaps = caps.sessionCapabilities || caps.session_capabilities || {};
+    if (!sessionCaps.additionalDirectories) return undefined;
+    const raw = Array.isArray(extraDirs) ? extraDirs : configuredAddDirs;
+    const filtered = raw
+      .map((d) => String(d || "").trim())
+      .filter(Boolean)
+      .map((d) => canonicalizePath(d))
+      .filter((d) => d !== primaryCwd);
+    const unique = [...new Set(filtered)];
+    return unique.length > 0 ? unique : undefined;
+  }
+
+  function supportsSessionResume() {
+    const caps = transport.agentCapabilities || {};
+    const sessionCaps = caps.sessionCapabilities || caps.session_capabilities || {};
+    return Boolean(sessionCaps.resume);
+  }
+
   function hasAnyBusySession() {
     for (const sess of store.sessions.values()) {
       if (sess.isBusy || sess.pendingPermissions.length > 0) return true;
@@ -215,7 +262,7 @@ export function createAcpClient(options = {}) {
     void maybeReloadAfterSettingsUpdate().catch(() => {});
   }
 
-  async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false } = {}) {
+  async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false, preferResume = false } = {}) {
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
     } else if (settingsReloadPending && !hasAnyBusySession()) {
@@ -235,24 +282,47 @@ export function createAcpClient(options = {}) {
     const targetCwd = resolveSessionCwd(cascadeId, cwd);
     const knownTitle = knownTitleBySession.get(cascadeId);
     const loadPromise = (async () => {
-      store.beginSessionLoad(cascadeId, { cwd: targetCwd, ...(knownTitle ? { title: knownTitle } : {}) });
       try {
-        const res = await transport.request(
-          "session/load",
-          {
-            sessionId: cascadeId,
-            cwd: targetCwd,
-            mcpServers: [],
-          },
-          { timeoutMs: 60_000 }
-        );
-        knownCwdBySession.set(cascadeId, targetCwd);
-        return store.finishSessionLoad(cascadeId, res);
-      } catch (err) {
-        store.failSessionLoad(cascadeId);
-        throw err;
+        await transport.ensureConnected();
+        const mcpServers = resolveSessionMcpServers();
+        const additionalDirectories = resolveAdditionalDirectories(targetCwd);
+        const baseParams = {
+          sessionId: cascadeId,
+          cwd: targetCwd,
+          mcpServers,
+          ...(additionalDirectories ? { additionalDirectories } : {}),
+        };
+
+        // Fast path: `session/resume` reopens an existing session without replaying full history over stdio.
+        if (preferResume && !forceReload && supportsSessionResume()) {
+          try {
+            const res = await transport.request("session/resume", baseParams, { timeoutMs: 30_000 });
+            knownCwdBySession.set(cascadeId, targetCwd);
+            if (knownTitle) {
+              store.ensureSession(cascadeId, { cwd: targetCwd, title: knownTitle });
+            }
+            return store.finishSessionResume(cascadeId, res);
+          } catch (err) {
+            // Fall back cleanly to `session/load` if agent doesn't implement `session/resume`
+            if (err?.rpcCode !== -32601) {
+              throw err;
+            }
+          }
+        }
+
+        store.beginSessionLoad(cascadeId, { cwd: targetCwd, ...(knownTitle ? { title: knownTitle } : {}) });
+        try {
+          const res = await transport.request("session/load", baseParams, { timeoutMs: 60_000 });
+          knownCwdBySession.set(cascadeId, targetCwd);
+          return store.finishSessionLoad(cascadeId, res);
+        } catch (err) {
+          store.failSessionLoad(cascadeId);
+          throw err;
+        }
       } finally {
-        inFlightLoads.delete(cascadeId);
+        if (inFlightLoads.get(cascadeId) === loadPromise) {
+          inFlightLoads.delete(cascadeId);
+        }
       }
     })();
 
@@ -405,6 +475,7 @@ export function createAcpClient(options = {}) {
   async function getStatus() {
     const init = await transport.ensureConnected();
     const summary = store.getSummaryCounts();
+    const caps = init.agentCapabilities || {};
     return {
       status: "connected",
       transport: "acp",
@@ -421,12 +492,39 @@ export function createAcpClient(options = {}) {
         agentVersion: init.agentInfo?.version || "",
         tier: store.tier,
         authMethods: init.authMethods || [],
+        canLogout: Boolean(caps.auth?.logout),
       },
       summary,
       skipPermissions: Boolean(transport.dangerouslySkipPermissions),
       unifiedCursorCascadeId: null,
       raw: init,
     };
+  }
+
+  async function authenticate({ methodId, apiKey } = {}) {
+    const cleanMethod = String(methodId || "").trim();
+    if (!cleanMethod) {
+      throw new GatewayError("methodId is required for authenticate", { code: "invalid_params" });
+    }
+    const params = {
+      methodId: cleanMethod,
+      ...(apiKey && String(apiKey).trim() ? { _meta: { apiKey: String(apiKey).trim() } } : {}),
+    };
+    const res = await transport.request("authenticate", params, { timeoutMs: 120_000 });
+    return { ok: true, methodId: cleanMethod, result: res || {} };
+  }
+
+  async function logout() {
+    const init = await transport.ensureConnected();
+    const canLogout = Boolean(init.agentCapabilities?.auth?.logout);
+    if (!canLogout) {
+      throw new GatewayError("ACP server does not advertise auth.logout capability", { code: "rpc_error" });
+    }
+    await transport.request("logout", {}, { timeoutMs: 15_000 });
+    store.tier = null;
+    cachedUsage = null;
+    cachedUsageAt = 0;
+    return { ok: true };
   }
 
   function getDangerouslySkipPermissions() {
@@ -599,7 +697,7 @@ export function createAcpClient(options = {}) {
     if (!cascadeId || !modeId) {
       throw new GatewayError("cascadeId and modeId are required", { code: "invalid_params" });
     }
-    await ensureSessionLoaded(cascadeId);
+    await ensureSessionLoaded(cascadeId, { preferResume: true });
     await transport.request("session/set_mode", { sessionId: cascadeId, modeId });
     const sess = store.sessions.get(cascadeId);
     if (sess) {
@@ -613,7 +711,7 @@ export function createAcpClient(options = {}) {
     if (!cascadeId || !modelId) {
       throw new GatewayError("cascadeId and modelId are required", { code: "invalid_params" });
     }
-    await ensureSessionLoaded(cascadeId);
+    await ensureSessionLoaded(cascadeId, { preferResume: true });
     await transport.request("session/set_model", { sessionId: cascadeId, modelId });
     const sess = store.sessions.get(cascadeId);
     if (sess) {
@@ -627,7 +725,7 @@ export function createAcpClient(options = {}) {
     if (!cascadeId || !configId) {
       throw new GatewayError("cascadeId and configId are required", { code: "invalid_params" });
     }
-    await ensureSessionLoaded(cascadeId);
+    await ensureSessionLoaded(cascadeId, { preferResume: true });
     const res = await transport.request("session/set_config_option", {
       sessionId: cascadeId,
       configId,
@@ -638,23 +736,37 @@ export function createAcpClient(options = {}) {
         sessionUpdate: "config_option_update",
         configOptions: res.configOptions,
       });
+    } else if (configId === "thought_level") {
+      const sess = store.sessions.get(cascadeId);
+      if (sess) {
+        sess.currentThoughtLevel = String(value);
+        store._emitUpdate(cascadeId);
+      }
     }
     return res;
   }
 
-  async function createSession({ workspaceDir, prompt = "", promptBlocks, model, mode, waitForCompletion = false } = {}) {
+  function getThoughtLevelOptions(cascadeId) {
+    return store.getThoughtLevelInfo(cascadeId);
+  }
+
+  async function createSession({ workspaceDir, prompt = "", promptBlocks, model, mode, thoughtLevel, additionalDirectories, waitForCompletion = false } = {}) {
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
     } else if (settingsReloadPending && !hasAnyBusySession()) {
       await maybeReloadAfterSettingsUpdate();
     }
+    await transport.ensureConnected();
     const canonicalDir = canonicalizePath(workspaceDir || defaultCwd);
     const workspaceUri = toWorkspaceUri(canonicalDir);
     const trimmedPrompt = String(prompt ?? "").trim();
+    const mcpServers = resolveSessionMcpServers();
+    const extraDirs = resolveAdditionalDirectories(canonicalDir, additionalDirectories);
 
     const created = await transport.request("session/new", {
       cwd: canonicalDir,
-      mcpServers: [],
+      mcpServers,
+      ...(extraDirs ? { additionalDirectories: extraDirs } : {}),
     });
 
     const sessionId = String(created?.sessionId || "").trim();
@@ -681,6 +793,14 @@ export function createAcpClient(options = {}) {
       } catch (err) {
         err.cascadeId = sessionId;
         throw err;
+      }
+    }
+
+    if (thoughtLevel && String(thoughtLevel).trim()) {
+      try {
+        await setConfigOption(sessionId, "thought_level", String(thoughtLevel).trim());
+      } catch {
+        // Non-fatal if the selected model doesn't support thought_level effort variants
       }
     }
 
@@ -712,7 +832,7 @@ export function createAcpClient(options = {}) {
     };
   }
 
-  async function forkSession({ cascadeId, cwd, cursorId } = {}) {
+  async function forkSession({ cascadeId, cwd, cursorId, additionalDirectories } = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
@@ -721,11 +841,15 @@ export function createAcpClient(options = {}) {
     } else if (settingsReloadPending && !hasAnyBusySession()) {
       await maybeReloadAfterSettingsUpdate();
     }
+    await transport.ensureConnected();
     const targetCwd = resolveSessionCwd(cascadeId, cwd);
+    const mcpServers = resolveSessionMcpServers();
+    const extraDirs = resolveAdditionalDirectories(targetCwd, additionalDirectories);
     const params = {
       sessionId: cascadeId,
       cwd: targetCwd,
-      mcpServers: [],
+      mcpServers,
+      ...(extraDirs ? { additionalDirectories: extraDirs } : {}),
       ...(cursorId ? { cursorId: String(cursorId) } : {}),
     };
     const forked = await transport.request("session/fork", params, { timeoutMs: 60_000 });
@@ -734,12 +858,14 @@ export function createAcpClient(options = {}) {
       throw new GatewayError("agy acp session/fork did not return a sessionId", { code: "rpc_error", cascadeId });
     }
     const parentSess = store.sessions.get(cascadeId);
+    const parentTitle = (parentSess?.title && parentSess.title !== "Untitled" ? parentSess.title : null) || knownTitleBySession.get(cascadeId) || null;
     knownCwdBySession.set(newSessionId, targetCwd);
+    if (parentTitle) knownTitleBySession.set(newSessionId, parentTitle);
     store.applySessionCreated(
       newSessionId,
       {
         cwd: targetCwd,
-        ...(parentSess?.title && parentSess.title !== "Untitled" ? { title: parentSess.title } : {}),
+        ...(parentTitle ? { title: parentTitle } : {}),
       },
       forked
     );
@@ -754,7 +880,7 @@ export function createAcpClient(options = {}) {
     };
   }
 
-  async function sendMessage({ cascadeId, text, promptBlocks, model, mode, cwd, waitForCompletion = false } = {}) {
+  async function sendMessage({ cascadeId, text, promptBlocks, model, mode, thoughtLevel, cwd, waitForCompletion = false } = {}) {
     if (!cascadeId) {
       throw new GatewayError("cascadeId is required", { code: "invalid_params" });
     }
@@ -762,7 +888,7 @@ export function createAcpClient(options = {}) {
     if (activeStop) {
       await activeStop.catch(() => {});
     }
-    const sess = await ensureSessionLoaded(cascadeId, { cwd });
+    const sess = await ensureSessionLoaded(cascadeId, { cwd, preferResume: true });
     const wasBusy = Boolean(sess?.isBusy);
 
     const explicitMode = mode && String(mode).trim() ? String(mode).trim() : null;
@@ -773,6 +899,15 @@ export function createAcpClient(options = {}) {
     const explicitModel = model && String(model).trim() && String(model).trim() !== "default" ? String(model).trim() : null;
     if (explicitModel && explicitModel !== sess?.currentModelId) {
       await setModel(cascadeId, explicitModel);
+    }
+
+    const explicitThought = thoughtLevel && String(thoughtLevel).trim() ? String(thoughtLevel).trim() : null;
+    if (explicitThought && explicitThought !== sess?.currentThoughtLevel) {
+      try {
+        await setConfigOption(cascadeId, "thought_level", explicitThought);
+      } catch {
+        // Non-fatal if model doesn't expose thought_level
+      }
     }
 
     const rawText = String(text ?? "");
@@ -1094,6 +1229,8 @@ export function createAcpClient(options = {}) {
     setDangerouslySkipPermissions,
     scheduleSettingsReload,
     getStatus,
+    authenticate,
+    logout,
     listSessions,
     getMessages,
     getCachedSnapshot,
@@ -1104,6 +1241,7 @@ export function createAcpClient(options = {}) {
     setMode,
     setModel,
     setConfigOption,
+    getThoughtLevelOptions,
     getSlashCommands,
     getSlashCommandMap,
     onCommandsChanged,

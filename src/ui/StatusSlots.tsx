@@ -407,6 +407,7 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
   const restoreClick = createClickHandlers(() => void restorePermissions())
   const copyClick = createClickHandlers(() => void copyAttachCmd())
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"))
+  const effortClick = createClickHandlers(() => context.keymap.dispatch("agy.effort"))
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"))
   const usageRefreshClick = createClickHandlers(
     () => void fetchSharedUsage(context, { force: true, notifyOnError: true }),
@@ -419,9 +420,11 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
   }
 
   const usageHeaderLabel = () => {
-    if (usageLoading()) return "Usage …"
-    if (usageError() && sharedUsage()) return "Usage ↻ (stale)"
-    return "Usage ↻"
+    const tier = sharedStatus()?.tierName
+    const tierSuffix = tier ? ` · ${tier}` : ""
+    if (usageLoading()) return `Usage …${tierSuffix}`
+    if (usageError() && sharedUsage()) return `Usage ↻ (stale)${tierSuffix}`
+    return `Usage ↻${tierSuffix}`
   }
 
   return (
@@ -459,6 +462,11 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
             selectable={false}
           >
             {`mode: ${activeMode()} (/agy-mode)`}
+          </text>
+        </box>
+        <box onMouseDown={effortClick.onMouseDown} onMouseUp={effortClick.onMouseUp}>
+          <text fg={context.theme.text.faint} selectable={false}>
+            {`effort: ${binding()?.thoughtLevel || "default"} (/agy-effort)`}
           </text>
         </box>
         <box onMouseDown={trafficClick.onMouseDown} onMouseUp={trafficClick.onMouseUp}>

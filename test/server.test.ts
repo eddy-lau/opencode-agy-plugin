@@ -5,6 +5,7 @@ import {
   sanitizeStatusForRpc,
 } from "../src/gateway.ts"
 import { registerLiveAgySdk } from "../src/index.ts"
+import { convertOpenCodeMcpConfigsToAcp } from "../src/mcp.ts"
 import type { AgyProviderSdk } from "../src/provider.ts"
 import { buildOpenCodeImportPayload } from "../src/ui/history-import.ts"
 
@@ -271,5 +272,65 @@ describe("buildOpenCodeImportPayload (Option B native history import)", () => {
     expect(a2.tokens).toEqual({ input: 42_000, output: 1_200, reasoning: 300, cache: { read: 38_000, write: 0 } })
 
     expect(payload.messages[4]).toMatchObject({ type: "idle", outcome: "succeeded" })
+  })
+})
+
+describe("convertOpenCodeMcpConfigsToAcp & status tier/auth sanitization", () => {
+  test("converts enabled local stdio and remote HTTP OpenCode MCP configs into ACP mcpServers", () => {
+    const out = convertOpenCodeMcpConfigsToAcp([
+      [
+        "serena",
+        {
+          type: "local",
+          command: ["uvx", "--from", "serena", "serena-mcp"],
+          environment: { LOG_LEVEL: "info" },
+        },
+      ],
+      [
+        "remote-docs",
+        {
+          type: "remote",
+          url: "https://mcp.example.com/v1",
+          headers: { Authorization: "Bearer tok" },
+        },
+      ],
+      ["disabled-one", { type: "local", command: ["echo"], disabled: true }],
+      ["bad-url", { type: "remote", url: "ftp://invalid" }],
+    ])
+
+    expect(out).toEqual([
+      {
+        name: "serena",
+        command: "uvx",
+        args: ["--from", "serena", "serena-mcp"],
+        env: [{ name: "LOG_LEVEL", value: "info" }],
+      },
+      {
+        type: "http",
+        name: "remote-docs",
+        url: "https://mcp.example.com/v1",
+        headers: [{ name: "Authorization", value: "Bearer tok" }],
+      },
+    ])
+  })
+
+  test("sanitizeStatusForRpc preserves tierName, canLogout, and authMethods", () => {
+    const out = sanitizeStatusForRpc({
+      status: "connected",
+      gateway: { name: "Antigravity ACP Server", version: "1.6.2" },
+      upstream: {
+        isHealthy: true,
+        tier: { name: "Google AI Ultra", id: "g1-ultra-tier" },
+        canLogout: true,
+        authMethods: [{ id: "oauth-personal", name: "Continue with Google", description: "Browser login" }],
+      },
+      summary: { total: 1, running: 0, action: 0, error: 0, idle: 1 },
+    } as any)
+
+    expect(out.tierName).toBe("Google AI Ultra")
+    expect(out.canLogout).toBe(true)
+    expect(out.authMethods).toEqual([
+      { id: "oauth-personal", name: "Continue with Google", description: "Browser login" },
+    ])
   })
 })

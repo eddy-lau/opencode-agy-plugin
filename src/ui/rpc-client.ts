@@ -5,16 +5,19 @@ import {
   AgyRpc,
   type RpcAttachNativeResponse,
   type RpcBindImportedResponse,
+  type RpcForkCascadeResponse,
   type RpcGatewayStatus,
   type RpcHistoryPrepareResponse,
   type RpcModelsResponse,
   type RpcModesResponse,
   type RpcPendingInteraction,
   type RpcPendingInteractionState,
+  type RpcPermissionRulesResponse,
   type RpcQuestionResponseInput,
   type RpcSessionBindingState,
   type RpcSessionSummary,
   type RpcSlashCommand,
+  type RpcThoughtLevelListResponse,
   type RpcTrafficEntry,
   type RpcTrafficListResponse,
   type RpcUsageResponse,
@@ -98,6 +101,26 @@ export interface TypedAgyRpcClient {
     hasPendingInteraction?: boolean
     resolvedStatus?: "RUNNING" | "ACTION" | "ERROR" | "IDLE"
   }): Promise<RpcBindImportedResponse>
+  sessionForkCascade(input: {
+    cascadeId: string
+    workspaceDir?: string
+  }): Promise<RpcForkCascadeResponse>
+  thoughtLevelList(input?: {
+    sessionID?: string
+    cascadeId?: string
+  }): Promise<RpcThoughtLevelListResponse>
+  thoughtLevelSet(input: {
+    sessionID?: string
+    cascadeId?: string
+    value: string
+  }): Promise<{ value: string; cascadeId?: string; applied: boolean }>
+  permissionsList(): Promise<RpcPermissionRulesResponse>
+  permissionRemove(input: {
+    bucket: "allow" | "deny" | "ask"
+    rule: string
+  }): Promise<{ removed: boolean; bucket: "allow" | "deny" | "ask"; rule: string; path: string }>
+  authLogin(input: { methodId: string; apiKey?: string }): Promise<{ ok: boolean; methodId: string }>
+  authLogout(): Promise<{ ok: boolean }>
   sessionBindingGet(input?: { sessionID?: string }): Promise<RpcSessionBindingState>
   skipPermissionsSet(input: { enabled: boolean }): Promise<{ skipPermissions: boolean; restarted: boolean }>
   trafficList(input?: {
@@ -192,6 +215,25 @@ export function createTypedAgyRpc(
       raw.sessionHistoryPrepare(input, opts()) as Promise<RpcHistoryPrepareResponse>,
     sessionBindImported: (input) =>
       raw.sessionBindImported(input, opts()) as Promise<RpcBindImportedResponse>,
+    sessionForkCascade: (input) =>
+      raw.sessionForkCascade(input, opts()) as Promise<RpcForkCascadeResponse>,
+    thoughtLevelList: (input = {}) =>
+      raw.thoughtLevelList(input, opts()) as Promise<RpcThoughtLevelListResponse>,
+    thoughtLevelSet: (input) =>
+      raw.thoughtLevelSet(input, opts()) as Promise<{ value: string; cascadeId?: string; applied: boolean }>,
+    permissionsList: () =>
+      raw.permissionsList({}, opts()) as Promise<RpcPermissionRulesResponse>,
+    permissionRemove: (input) =>
+      raw.permissionRemove(input, opts()) as Promise<{
+        removed: boolean
+        bucket: "allow" | "deny" | "ask"
+        rule: string
+        path: string
+      }>,
+    authLogin: (input) =>
+      raw.authLogin(input, opts()) as Promise<{ ok: boolean; methodId: string }>,
+    authLogout: () =>
+      raw.authLogout({}, opts()) as Promise<{ ok: boolean }>,
     sessionBindingGet: (input = {}) =>
       raw.sessionBindingGet(input, opts()) as Promise<RpcSessionBindingState>,
     skipPermissionsSet: (input) =>

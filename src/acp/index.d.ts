@@ -227,7 +227,34 @@ export interface MessagesPayload {
   activePlan: Record<string, unknown> | null;
   currentModelId?: string | null;
   currentModeId?: string | null;
+  currentThoughtLevel?: string | null;
 }
+
+export interface ThoughtLevelOption {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export interface ThoughtLevelInfo {
+  available: boolean;
+  currentValue: string;
+  options: ThoughtLevelOption[];
+}
+
+export type AcpMcpServer =
+  | {
+      name: string;
+      command: string;
+      args: string[];
+      env: Array<{ name: string; value: string }>;
+    }
+  | {
+      type: "http";
+      name: string;
+      url: string;
+      headers: Array<{ name: string; value: string }>;
+    };
 
 export interface ModelRecord {
   id: string;
@@ -298,6 +325,7 @@ export interface GatewayStatus {
     agentVersion: string;
     tier: Record<string, unknown> | null;
     authMethods: Array<Record<string, unknown>>;
+    canLogout?: boolean;
   };
   summary: {
     total: number;
@@ -371,6 +399,7 @@ export interface AcpClientOptions {
   agent?: string;
   logFile?: string;
   disableTelemetry?: boolean;
+  mcpServers?: AcpMcpServer[] | (() => AcpMcpServer[]);
   clientName?: string;
   clientVersion?: string;
   requestTimeoutMs?: number;
@@ -401,6 +430,8 @@ export interface GatewayClient {
   setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;
   scheduleSettingsReload?(): void;
   getStatus(): Promise<GatewayStatus>;
+  authenticate?(opts: { methodId: string; apiKey?: string }): Promise<{ ok: boolean; methodId: string; result: unknown }>;
+  logout?(): Promise<{ ok: boolean }>;
   listSessions(opts?: { includeArchived?: boolean; cwd?: string }): Promise<SessionSummary[]>;
   getMessages(
     cascadeId: string,
@@ -414,6 +445,7 @@ export interface GatewayClient {
   setMode(cascadeId: string, modeId: string): Promise<{ cascadeId: string; modeId: string }>;
   setModel(cascadeId: string, modelId: string): Promise<{ cascadeId: string; modelId: string }>;
   setConfigOption(cascadeId: string, configId: string, value: string): Promise<unknown>;
+  getThoughtLevelOptions?(cascadeId?: string): ThoughtLevelInfo;
   getSlashCommands(opts?: { force?: boolean }): Promise<SlashCommand[]>;
   getSlashCommandMap(opts?: { force?: boolean }): Promise<Map<string, SlashCommand>>;
   onCommandsChanged?(listener: (commands: SlashCommand[]) => void): () => void;
@@ -423,6 +455,8 @@ export interface GatewayClient {
     promptBlocks?: AcpPromptBlock[];
     model?: string;
     mode?: string;
+    thoughtLevel?: string;
+    additionalDirectories?: string[];
     waitForCompletion?: boolean;
   }): Promise<{
     cascadeId: string;
@@ -439,6 +473,7 @@ export interface GatewayClient {
     cascadeId: string;
     cwd?: string;
     cursorId?: string;
+    additionalDirectories?: string[];
   }): Promise<{
     cascadeId: string;
     sourceCascadeId: string;
@@ -453,6 +488,7 @@ export interface GatewayClient {
     promptBlocks?: AcpPromptBlock[];
     model?: string;
     mode?: string;
+    thoughtLevel?: string;
     cwd?: string;
     deliveryStrategy?: number;
     queueIfBusy?: boolean | "auto" | "queue" | "immediate";

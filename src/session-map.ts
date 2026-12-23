@@ -10,6 +10,7 @@ export interface SessionBinding {
   title?: string
   mode?: string
   nonPlanMode?: string
+  thoughtLevel?: string
   lastStepCount?: number
   lastMessageCount?: number
   updatedAt: string
@@ -57,6 +58,7 @@ function normalizeData(raw: unknown): SessionMapData {
       if (typeof item.title === "string" && item.title) binding.title = item.title
       if (typeof item.mode === "string" && item.mode) binding.mode = item.mode
       if (typeof item.nonPlanMode === "string" && item.nonPlanMode) binding.nonPlanMode = item.nonPlanMode
+      if (typeof item.thoughtLevel === "string" && item.thoughtLevel) binding.thoughtLevel = item.thoughtLevel
       if (typeof item.lastStepCount === "number" && Number.isFinite(item.lastStepCount)) {
         binding.lastStepCount = item.lastStepCount
       }
@@ -164,6 +166,7 @@ export class SessionMap {
       title?: string
       mode?: string
       nonPlanMode?: string
+      thoughtLevel?: string
       lastStepCount?: number
       lastMessageCount?: number
     },
@@ -184,6 +187,8 @@ export class SessionMap {
       if (mode) next.mode = mode
       const nonPlanMode = input.nonPlanMode ?? prev?.nonPlanMode
       if (nonPlanMode) next.nonPlanMode = nonPlanMode
+      const thoughtLevel = input.thoughtLevel ?? prev?.thoughtLevel
+      if (thoughtLevel) next.thoughtLevel = thoughtLevel
       const lastStepCount = input.lastStepCount ?? prev?.lastStepCount
       if (typeof lastStepCount === "number") next.lastStepCount = lastStepCount
       const lastMessageCount = input.lastMessageCount ?? prev?.lastMessageCount

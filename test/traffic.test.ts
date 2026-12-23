@@ -568,6 +568,47 @@ describe("wrapped createAgyServerClient & AgyLanguageModel ACP traffic capture",
       result: { sessionId: "cas-fork-2" },
     })
     expect(forkRes.summary).toBe("ok 14ms · session cas-fork")
+
+    // Sensitive MCP env/header values & authenticate apiKey are redacted in wire logs
+    const mcpReq = store.recordAcpWireEvent({
+      kind: "acp.request",
+      direction: "out",
+      timestamp: new Date().toISOString(),
+      id: 11,
+      method: "session/new",
+      params: {
+        cwd: "/tmp/repo",
+        mcpServers: [
+          { name: "s1", command: "/bin/s1", args: [], env: [{ name: "OPENAI_API_KEY", value: "sk-live-secret" }] },
+          { type: "http", name: "s2", url: "https://ex.com", headers: [{ name: "Authorization", value: "Bearer supersecret" }] },
+        ],
+      },
+    })
+    expect(mcpReq.payload).not.toContain("sk-live-secret")
+    expect(mcpReq.payload).not.toContain("supersecret")
+    expect(mcpReq.payload).toContain('"[REDACTED]"')
+
+    const authReq = store.recordAcpWireEvent({
+      kind: "acp.request",
+      direction: "out",
+      timestamp: new Date().toISOString(),
+      id: 12,
+      method: "authenticate",
+      params: { methodId: "gemini-api-key", _meta: { apiKey: "AIza-secret-123" } },
+    })
+    expect(authReq.summary).toBe("authenticate · gemini-api-key")
+    expect(authReq.payload).not.toContain("AIza-secret-123")
+
+    const cfgReq = store.recordAcpWireEvent({
+      kind: "acp.request",
+      direction: "out",
+      timestamp: new Date().toISOString(),
+      id: 13,
+      method: "session/set_config_option",
+      sessionId: "cas-media-1",
+      params: { sessionId: "cas-media-1", configId: "thought_level", value: "xhigh" },
+    })
+    expect(cfgReq.summary).toBe("set_config · thought_level=xhigh")
     store.dispose()
   })
 })

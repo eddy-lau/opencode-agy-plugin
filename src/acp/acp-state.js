@@ -423,6 +423,8 @@ export class AcpSessionStore {
     this._commandsSignature = this._computeCommandsSignature(this.availableCommands);
     /** @type {Set<(commands: Array<{ name: string, title: string, description: string, kind: string }>) => void>} */
     this.commandListeners = new Set();
+    /** @type {Array<Record<string, any>>} */
+    this.lastConfigOptions = [];
     this.tier = null;
   }
 
@@ -569,6 +571,14 @@ export class AcpSessionStore {
 
     if (Array.isArray(result.configOptions)) {
       sess.configOptions = result.configOptions;
+      if (result.configOptions.length > 0) {
+        this.lastConfigOptions = result.configOptions;
+      }
+      for (const opt of result.configOptions) {
+        if ((opt?.id === "thought_level" || opt?.category === "thought_level") && typeof opt.currentValue === "string") {
+          sess.currentThoughtLevel = opt.currentValue;
+        }
+      }
     }
 
     if (result._meta?.antigravity?.tier) {
@@ -576,6 +586,51 @@ export class AcpSessionStore {
     }
 
     return sess;
+  }
+
+  finishSessionResume(sessionId, result) {
+    const sess = this.applySessionMeta(sessionId, result);
+    sess.loading = false;
+    sess.loaded = true;
+    this._emitUpdate(sessionId);
+    return sess;
+  }
+
+  getThoughtLevelInfo(sessionId) {
+    const sess = sessionId ? this.sessions.get(sessionId) : null;
+    const configs =
+      Array.isArray(sess?.configOptions) && sess.configOptions.length > 0
+        ? sess.configOptions
+        : this.lastConfigOptions;
+    const found = configs.find((opt) => opt && (opt.id === "thought_level" || opt.category === "thought_level"));
+    if (found && Array.isArray(found.options) && found.options.length > 0) {
+      return {
+        available: true,
+        currentValue:
+          typeof sess?.currentThoughtLevel === "string"
+            ? sess.currentThoughtLevel
+            : typeof found.currentValue === "string"
+              ? found.currentValue
+              : "",
+        options: found.options
+          .filter((o) => o && typeof o.value === "string")
+          .map((o) => ({
+            value: String(o.value),
+            name: String(o.name || o.value),
+            ...(typeof o.description === "string" && o.description ? { description: o.description } : {}),
+          })),
+      };
+    }
+    return {
+      available: false,
+      currentValue: typeof sess?.currentThoughtLevel === "string" ? sess.currentThoughtLevel : "",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra" },
+      ],
+    };
   }
 
   beginSessionLoad(sessionId, meta = {}) {
@@ -935,9 +990,18 @@ export class AcpSessionStore {
       case "config_option_update": {
         if (Array.isArray(update.configOptions)) {
           sess.configOptions = update.configOptions;
+          if (update.configOptions.length > 0) {
+            this.lastConfigOptions = update.configOptions;
+          }
           for (const opt of update.configOptions) {
             if (opt?.id === "mode" && typeof opt.currentValue === "string") {
               sess.currentModeId = opt.currentValue;
+            }
+            if (
+              (opt?.id === "thought_level" || opt?.category === "thought_level") &&
+              typeof opt.currentValue === "string"
+            ) {
+              sess.currentThoughtLevel = opt.currentValue;
             }
           }
         }
@@ -1266,6 +1330,7 @@ export class AcpSessionStore {
       activePlan: sess.activePlan ? { ...sess.activePlan } : null,
       currentModelId: sess.currentModelId,
       currentModeId: sess.currentModeId,
+      currentThoughtLevel: sess.currentThoughtLevel || null,
     };
   }
 

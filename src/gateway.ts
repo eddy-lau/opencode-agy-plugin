@@ -29,6 +29,22 @@ function compactOptional<T extends Record<string, unknown>>(obj: T): T {
 
 export function sanitizeStatusForRpc(st: GatewayStatus): RpcGatewayStatus {
   const summary = st.summary || { total: 0, running: 0, action: 0, error: 0, idle: 0 }
+  const rawTier = st.upstream?.tier
+  const tierName =
+    rawTier && typeof rawTier === "object" && typeof rawTier.name === "string" && rawTier.name.trim()
+      ? rawTier.name.trim()
+      : undefined
+  const authMethods = Array.isArray(st.upstream?.authMethods)
+    ? st.upstream.authMethods
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object" && typeof m.id === "string"))
+        .map((m) =>
+          compactOptional({
+            id: String(m.id),
+            name: typeof m.name === "string" && m.name ? m.name : String(m.id),
+            description: typeof m.description === "string" && m.description ? m.description : undefined,
+          }),
+        )
+    : undefined
   return compactOptional({
     connected: true,
     status: st.status || "connected",
@@ -44,6 +60,9 @@ export function sanitizeStatusForRpc(st: GatewayStatus): RpcGatewayStatus {
       totalActive: Number(summary.total || 0),
     },
     skipPermissions: Boolean(st.skipPermissions),
+    tierName,
+    canLogout: typeof st.upstream?.canLogout === "boolean" ? st.upstream.canLogout : undefined,
+    authMethods: authMethods && authMethods.length > 0 ? authMethods : undefined,
     unifiedCursorCascadeId: st.unifiedCursorCascadeId ?? undefined,
   })
 }

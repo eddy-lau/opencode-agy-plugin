@@ -13,6 +13,12 @@ export interface RpcStatusSummary {
   totalActive: number
 }
 
+export interface RpcAuthMethod {
+  id: string
+  name: string
+  description?: string
+}
+
 export interface RpcGatewayStatus {
   connected: boolean
   status: string
@@ -21,6 +27,9 @@ export interface RpcGatewayStatus {
   upstreamHealthy: boolean
   summary: RpcStatusSummary
   skipPermissions?: boolean
+  tierName?: string
+  canLogout?: boolean
+  authMethods?: RpcAuthMethod[]
   unifiedCursorCascadeId?: string
   error?: string
 }
@@ -217,7 +226,35 @@ export interface RpcSessionBindingState {
   cascadeId?: string
   title?: string
   mode?: string
+  thoughtLevel?: string
   skipPermissions?: boolean
+}
+
+export interface RpcThoughtLevelOption {
+  value: string
+  name: string
+  description?: string
+}
+
+export interface RpcThoughtLevelListResponse {
+  available: boolean
+  currentValue: string
+  options: RpcThoughtLevelOption[]
+  cascadeId?: string
+}
+
+export interface RpcPermissionRulesResponse {
+  path: string
+  allow: string[]
+  deny: string[]
+  ask: string[]
+}
+
+export interface RpcForkCascadeResponse {
+  cascadeId: string
+  sourceCascadeId: string
+  title?: string
+  mode: string
 }
 
 export interface RpcQuestionResponseInput {
@@ -529,6 +566,17 @@ const UsageResponseSchema = {
   additionalProperties: false,
 } as const
 
+const AuthMethodSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    description: { type: "string" },
+  },
+  required: ["id", "name"],
+  additionalProperties: false,
+} as const
+
 /**
  * Server <-> TUI RPC contract for `opencode-agy-plugin`.
  */
@@ -551,6 +599,9 @@ export const AgyRpc = {
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
           skipPermissions: { type: "boolean" },
+          tierName: { type: "string" },
+          canLogout: { type: "boolean" },
+          authMethods: { type: "array", items: AuthMethodSchema },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" },
         },
@@ -796,6 +847,7 @@ export const AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          thoughtLevel: { type: "string" },
           skipPermissions: { type: "boolean" },
         },
         additionalProperties: false,
@@ -1098,6 +1150,165 @@ export const AgyRpc = {
       },
       errors: CommonErrors,
     },
+    sessionForkCascade: {
+      input: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          workspaceDir: { type: "string" },
+        },
+        required: ["cascadeId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          cascadeId: { type: "string" },
+          sourceCascadeId: { type: "string" },
+          title: { type: "string" },
+          mode: { type: "string" },
+        },
+        required: ["cascadeId", "sourceCascadeId", "mode"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    thoughtLevelList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          available: { type: "boolean" },
+          currentValue: { type: "string" },
+          options: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                value: { type: "string" },
+                name: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["value", "name"],
+              additionalProperties: false,
+            },
+          },
+          cascadeId: { type: "string" },
+        },
+        required: ["available", "currentValue", "options"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    thoughtLevelSet: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          cascadeId: { type: "string" },
+          value: { type: "string" },
+        },
+        required: ["value"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          value: { type: "string" },
+          cascadeId: { type: "string" },
+          applied: { type: "boolean" },
+        },
+        required: ["value", "applied"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    permissionsList: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          allow: { type: "array", items: { type: "string" } },
+          deny: { type: "array", items: { type: "string" } },
+          ask: { type: "array", items: { type: "string" } },
+        },
+        required: ["path", "allow", "deny", "ask"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    permissionRemove: {
+      input: {
+        type: "object",
+        properties: {
+          bucket: { type: "string", enum: ["allow", "deny", "ask"] },
+          rule: { type: "string" },
+        },
+        required: ["bucket", "rule"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          removed: { type: "boolean" },
+          bucket: { type: "string", enum: ["allow", "deny", "ask"] },
+          rule: { type: "string" },
+          path: { type: "string" },
+        },
+        required: ["removed", "bucket", "rule", "path"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    authLogin: {
+      input: {
+        type: "object",
+        properties: {
+          methodId: { type: "string" },
+          apiKey: { type: "string" },
+        },
+        required: ["methodId"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          methodId: { type: "string" },
+        },
+        required: ["ok", "methodId"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
+    authLogout: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+      errors: CommonErrors,
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -1160,6 +1371,9 @@ export const AgyRpc = {
           upstreamHealthy: { type: "boolean" },
           summary: SummaryCountsSchema,
           skipPermissions: { type: "boolean" },
+          tierName: { type: "string" },
+          canLogout: { type: "boolean" },
+          authMethods: { type: "array", items: AuthMethodSchema },
           unifiedCursorCascadeId: { type: "string" },
           error: { type: "string" },
         },
@@ -1175,6 +1389,7 @@ export const AgyRpc = {
           cascadeId: { type: "string" },
           title: { type: "string" },
           mode: { type: "string" },
+          thoughtLevel: { type: "string" },
           skipPermissions: { type: "boolean" },
         },
         additionalProperties: false,

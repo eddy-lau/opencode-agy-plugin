@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { Show, createEffect, createSignal } from "solid-js"
 import { formatRpcError, type RpcPendingInteraction, type RpcSessionSummary } from "./rpc.ts"
+import { copyToClipboard } from "./ui/clipboard.ts"
 import { buildOpenCodeImportPayload } from "./ui/history-import.ts"
 import { AgyPendingActionSlot } from "./ui/PendingActionSlot.tsx"
 import {
@@ -350,13 +351,113 @@ export default Plugin.define({
         })
       }
 
+      const sessionById = new Map(ordered.map((s) => [s.cascadeId, s]))
+
+      let pendingAction: { kind: "delete" | "fork"; cascadeId: string } | null = null
       const picked = await context.ui.dialog.select<string>({
         title: skipPermsActive
           ? "Antigravity CLI (agy) Sessions [skip-perms]"
           : "Antigravity CLI (agy) Sessions",
         placeholder: "Filter sessions by title, repo, or ID…",
         options,
+        actions: [
+          {
+            bind: "ctrl+f",
+            title: "Fork",
+            side: "left",
+            selection: "required",
+            onTrigger: (val) => {
+              if (!val || val === PICKER_NEW_VALUE) return
+              pendingAction = { kind: "fork", cascadeId: val }
+              context.ui.dialog.clear()
+            },
+          },
+          {
+            bind: "ctrl+y",
+            title: "Copy cmd",
+            side: "left",
+            selection: "required",
+            onTrigger: (val) => {
+              if (!val || val === PICKER_NEW_VALUE) return
+              const cmd = skipPermsActive
+                ? `agy --dangerously-skip-permissions --resume ${val}`
+                : `agy --resume ${val}`
+              const ok = copyToClipboard(cmd)
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: ok ? `Copied: ${cmd}` : cmd,
+                variant: ok ? "success" : "info",
+                duration: 2400,
+              })
+            },
+          },
+          {
+            bind: "ctrl+d",
+            title: "Delete",
+            side: "right",
+            selection: "required",
+            onTrigger: (val) => {
+              if (!val || val === PICKER_NEW_VALUE) return
+              pendingAction = { kind: "delete", cascadeId: val }
+              context.ui.dialog.clear()
+            },
+          },
+        ],
       })
+
+      if (pendingAction) {
+        const act = pendingAction as { kind: "delete" | "fork"; cascadeId: string }
+        const target = sessionById.get(act.cascadeId)
+        const short = act.cascadeId.slice(0, 8)
+        if (act.kind === "fork") {
+          try {
+            const forked = await rpc.sessionForkCascade({
+              cascadeId: act.cascadeId,
+              workspaceDir,
+            })
+            context.ui.toast.show({
+              title: "Antigravity",
+              message: `Forked ${short} → ${forked.cascadeId.slice(0, 8)}`,
+              variant: "success",
+              duration: 2400,
+            })
+            await openNativeSession(forked.cascadeId)
+          } catch (err) {
+            context.ui.toast.show({
+              title: "Antigravity fork failed",
+              message: formatRpcError(err),
+              variant: "error",
+            })
+          }
+          return
+        }
+        if (act.kind === "delete") {
+          const confirmed = await context.ui.dialog.confirm({
+            title: "Delete Antigravity conversation?",
+            message: `Permanently remove "${truncate(target?.title || short, 56)}" (${short}) from Antigravity CLI?`,
+            label: { confirm: "Delete", cancel: "Cancel" },
+          })
+          if (confirmed) {
+            try {
+              await rpc.sessionDelete({ cascadeId: act.cascadeId })
+              context.ui.toast.show({
+                title: "Antigravity",
+                message: `Deleted conversation ${short}`,
+                variant: "info",
+                duration: 2400,
+              })
+            } catch (err) {
+              context.ui.toast.show({
+                title: "Antigravity delete failed",
+                message: formatRpcError(err),
+                variant: "error",
+              })
+            }
+          }
+          await openSessionPicker()
+          return
+        }
+      }
 
       if (!picked) return
       if (picked === PICKER_NEW_VALUE) {
@@ -532,6 +633,246 @@ export default Plugin.define({
       } catch (err) {
         context.ui.toast.show({
           title: "Antigravity mode",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+      }
+    }
+
+    const handleEffortCommand = async (rawArg?: string) => {
+      const arg = (rawArg ?? "").trim().toLowerCase()
+      const sid = currentSessionID()
+
+      let info
+      try {
+        info = await rpc.thoughtLevelList(sid ? { sessionID: sid } : {})
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return
+      }
+
+      let chosen = ""
+      if (arg) {
+        const match = info.options.find(
+          (o) => o.value.toLowerCase() === arg || o.name.toLowerCase() === arg,
+        )
+        chosen = match ? match.value : arg
+      } else {
+        const picked = await context.ui.dialog.select<string>({
+          title: "Antigravity Thinking Level (thought_level)",
+          placeholder: "Select reasoning effort for this agy session…",
+          current: info.currentValue || undefined,
+          options: info.options.map((o) => ({
+            title: o.value === info.currentValue ? `${o.name} (${o.value}) · current` : `${o.name} (${o.value})`,
+            value: o.value,
+            ...(o.description ? { description: o.description } : {}),
+          })),
+        })
+        if (!picked) return
+        chosen = picked
+      }
+
+      try {
+        const res = await rpc.thoughtLevelSet({
+          ...(sid ? { sessionID: sid } : {}),
+          value: chosen,
+        })
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: res.applied
+            ? `Thinking level set to ${res.value}`
+            : `Thinking level queued: ${res.value} (applies on first turn)`,
+          variant: "success",
+          duration: 2400,
+        })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity thinking level",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+      }
+    }
+
+    const handlePermissionsCommand = async () => {
+      let rules
+      try {
+        rules = await rpc.permissionsList()
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return
+      }
+
+      const options: Array<{
+        title: string
+        value: string
+        category: string
+        description?: string
+      }> = []
+      for (const r of rules.allow) {
+        options.push({ title: r, value: `allow:${r}`, category: "Allow", description: "Select to remove rule" })
+      }
+      for (const r of rules.deny) {
+        options.push({ title: r, value: `deny:${r}`, category: "Deny", description: "Select to remove rule" })
+      }
+      for (const r of rules.ask) {
+        options.push({ title: r, value: `ask:${r}`, category: "Ask", description: "Select to remove rule" })
+      }
+
+      if (options.length === 0) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: `No saved allow/deny/ask rules in ${rules.path}`,
+          variant: "info",
+          duration: 3000,
+        })
+        return
+      }
+
+      const picked = await context.ui.dialog.select<string>({
+        title: `Antigravity Permissions (${options.length} rules)`,
+        placeholder: `Filter rules in ${rules.path} (Enter to remove)…`,
+        options,
+      })
+      if (!picked) return
+
+      const sep = picked.indexOf(":")
+      const bucket = picked.slice(0, sep) as "allow" | "deny" | "ask"
+      const rule = picked.slice(sep + 1)
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Remove permission rule?",
+        message: `Remove "${rule}" from permissions.${bucket} in ${rules.path}?`,
+        label: { confirm: "Remove", cancel: "Cancel" },
+      })
+      if (!confirmed) {
+        await handlePermissionsCommand()
+        return
+      }
+
+      try {
+        const res = await rpc.permissionRemove({ bucket, rule })
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: res.removed
+            ? `Removed ${rule} from ${bucket} (agy acp will reload when idle)`
+            : `Rule "${rule}" was not found`,
+          variant: res.removed ? "success" : "info",
+          duration: 2800,
+        })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity permissions",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+      }
+      await handlePermissionsCommand()
+    }
+
+    const handleLoginCommand = async (rawArg?: string) => {
+      const arg = (rawArg ?? "").trim().toLowerCase()
+      let st
+      try {
+        st = await rpc.status()
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity login",
+          message: formatRpcError(err),
+          variant: "error",
+        })
+        return
+      }
+
+      const methods =
+        st.authMethods && st.authMethods.length > 0
+          ? st.authMethods
+          : [
+              { id: "oauth-personal", name: "Continue with Google", description: "Sign in with Google in your browser" },
+              { id: "gemini-api-key", name: "Gemini API key", description: "Authenticate using a Gemini Developer API key" },
+              { id: "agent-platform", name: "Gemini Enterprise Agent Platform", description: "Use Application Default Credentials" },
+            ]
+
+      let methodId = ""
+      if (arg) {
+        const match = methods.find(
+          (m) => m.id.toLowerCase() === arg || m.name.toLowerCase().includes(arg),
+        )
+        methodId = match ? match.id : arg
+      } else {
+        const picked = await context.ui.dialog.select<string>({
+          title: "Antigravity Sign In (agy acp)",
+          placeholder: "Choose authentication method (SSH? Run `agy acp --login` in a terminal)…",
+          options: methods.map((m) => ({
+            title: `${m.name} (${m.id})`,
+            value: m.id,
+            ...(m.description ? { description: m.description } : {}),
+          })),
+        })
+        if (!picked) return
+        methodId = picked
+      }
+
+      let apiKey: string | undefined
+      if (methodId === "gemini-api-key") {
+        const typed = await context.ui.dialog.prompt({
+          title: "Gemini API Key",
+          description: "Leave blank to use GEMINI_API_KEY from the environment",
+          placeholder: "Paste Gemini API key (optional)…",
+        })
+        if (typed === undefined) return
+        if (typed.trim()) apiKey = typed.trim()
+      }
+
+      context.ui.toast.show({
+        title: "Antigravity login",
+        message: `Authenticating via ${methodId}…`,
+        variant: "info",
+        duration: 3000,
+      })
+      try {
+        await rpc.authLogin({ methodId, ...(apiKey ? { apiKey } : {}) })
+        context.ui.toast.show({
+          title: "Antigravity login",
+          message: `Signed in via ${methodId}`,
+          variant: "success",
+          duration: 2800,
+        })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity login failed",
+          message: `${formatRpcError(err)} (over SSH, run \`agy acp --login\`)`,
+          variant: "error",
+          duration: 4500,
+        })
+      }
+    }
+
+    const handleLogoutCommand = async () => {
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Sign out of Antigravity?",
+        message: "Clear cached Antigravity CLI credentials via official ACP `logout`?",
+        label: { confirm: "Sign out", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      try {
+        await rpc.authLogout()
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: "Signed out of Antigravity CLI (run /agy-login to sign back in)",
+          variant: "info",
+          duration: 3000,
+        })
+      } catch (err) {
+        context.ui.toast.show({
+          title: "Antigravity logout failed",
           message: formatRpcError(err),
           variant: "error",
         })
@@ -1254,6 +1595,42 @@ export default Plugin.define({
           palette: true,
           slash: { name: "agy-traffic", arguments: true },
           run: (input) => void handleTrafficCommand(input),
+        },
+        {
+          id: "agy.effort",
+          title: "Antigravity: set thinking level (thought_level)",
+          group: "Antigravity",
+          description: "Pick or set official ACP reasoning effort (low / medium / high / xhigh)",
+          palette: true,
+          slash: { name: "agy-effort", aliases: ["agy-thought"], arguments: true },
+          run: (input) => void handleEffortCommand(input),
+        },
+        {
+          id: "agy.permissions",
+          title: "Antigravity: manage saved permission rules",
+          group: "Antigravity",
+          description: "View and remove allow / deny / ask rules from ~/.gemini/antigravity-cli/settings.json",
+          palette: true,
+          slash: { name: "agy-permissions" },
+          run: () => void handlePermissionsCommand(),
+        },
+        {
+          id: "agy.login",
+          title: "Antigravity: sign in (ACP authenticate)",
+          group: "Antigravity",
+          description: "Authenticate Antigravity CLI via official ACP authenticate (Google OAuth / API key / Enterprise)",
+          palette: true,
+          slash: { name: "agy-login", arguments: true },
+          run: (input) => void handleLoginCommand(input),
+        },
+        {
+          id: "agy.logout",
+          title: "Antigravity: sign out (ACP logout)",
+          group: "Antigravity",
+          description: "Sign out and clear cached Antigravity CLI credentials via official ACP logout",
+          palette: true,
+          slash: { name: "agy-logout" },
+          run: () => void handleLogoutCommand(),
         },
       ],
     }))
