@@ -1210,6 +1210,20 @@ export default Plugin.define({
         cleanups.push(unsubCommands)
       }
 
+      if (typeof client.onSkipPermissionsChanged === "function") {
+        const unsubSkipPerms = client.onSkipPermissionsChanged((ev) => {
+          void client
+            .getStatus()
+            .then(sanitizeStatusForRpc)
+            .then((st) => registration?.events.emit("gateway.status", st as unknown as Record<string, unknown>))
+            .catch(() => {})
+          void registration?.events
+            .emit("session.bound", { skipPermissions: ev.skipPermissions } as Record<string, unknown>)
+            .catch(() => {})
+        })
+        cleanups.push(unsubSkipPerms)
+      }
+
       // ---------- 4. Server <-> TUI RPC contract ----------
       registration = await ctx.rpc.register(AgyRpc, {
         async status(_input, rpcCtx) {
@@ -1284,6 +1298,7 @@ export default Plugin.define({
             writeInResponse?: string
             skipped?: boolean
             persistAllowRule?: string
+            dangerouslySkipPermissions?: boolean
             questionResponses?: Array<{
               selectedOptionIds: string[]
               writeInResponse: string
@@ -1321,7 +1336,9 @@ export default Plugin.define({
               questionResponses: req.questionResponses,
               source: "opencode-agy-plugin",
             })
-            if (persistRule) {
+            if (req.dangerouslySkipPermissions === true) {
+              client.scheduleDangerouslySkipPermissions?.(true)
+            } else if (persistRule) {
               client.scheduleSettingsReload?.()
             }
             return { ok: true }

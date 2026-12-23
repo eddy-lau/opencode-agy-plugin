@@ -24,6 +24,7 @@ const TRAFFIC_PANEL_NAME = "agy.traffic"
 const ARTIFACT_PANEL_NAME = "agy.artifact"
 const APPROVAL_CUSTOM_VALUE = "__agy_custom__"
 const APPROVAL_PERSIST_VALUE = "__agy_persist__"
+const APPROVAL_SKIP_PERMS_VALUE = "__agy_skip_perms__"
 const SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"])
 const SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"])
 const SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"])
@@ -1336,6 +1337,7 @@ export default Plugin.define({
 
       const options: Array<{ title: string; value: string; description?: string; category?: string }> = []
       const category = summaryLine ? truncate(summaryLine, 72) : undefined
+      const canOfferSkipPerms = allowOpts.length > 0 && !getSharedGatewayStatus()?.skipPermissions
 
       if (isStandardTwoChoice) {
         const allowOpt = allowOpts[0]!
@@ -1364,6 +1366,14 @@ export default Plugin.define({
             category,
           })
         }
+        if (canOfferSkipPerms) {
+          options.push({
+            title: "⚠ Dangerously skip permissions",
+            value: APPROVAL_SKIP_PERMS_VALUE,
+            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+            category,
+          })
+        }
         options.push({
           title: "No, cancel",
           value: `opt:${denyOpt.id}`,
@@ -1371,7 +1381,17 @@ export default Plugin.define({
           category,
         })
       } else {
+        let insertedSkipPerms = false
         for (const opt of rawOptions) {
+          if (canOfferSkipPerms && !insertedSkipPerms && opt.isDeny) {
+            options.push({
+              title: "⚠ Dangerously skip permissions",
+              value: APPROVAL_SKIP_PERMS_VALUE,
+              description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+              category,
+            })
+            insertedSkipPerms = true
+          }
           const hints: string[] = []
           if (opt.id === pi.defaultOptionId) hints.push("Default")
           if (opt.isDeny) hints.push("Deny")
@@ -1379,6 +1399,14 @@ export default Plugin.define({
             title: opt.text || opt.id,
             value: `opt:${opt.id}`,
             ...(hints.length > 0 ? { description: hints.join(" · ") } : {}),
+            category,
+          })
+        }
+        if (canOfferSkipPerms && !insertedSkipPerms) {
+          options.push({
+            title: "⚠ Dangerously skip permissions",
+            value: APPROVAL_SKIP_PERMS_VALUE,
+            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
             category,
           })
         }
@@ -1397,6 +1425,29 @@ export default Plugin.define({
         options,
       })
       if (!picked) return false
+
+      if (picked === APPROVAL_SKIP_PERMS_VALUE) {
+        const allowOpt = allowOpts[0] ?? rawOptions[0]!
+        await rpc.submitInteraction({
+          cascadeId,
+          trajectoryId: pi.trajectoryId || undefined,
+          stepIndex: pi.stepIndex,
+          substepIndex: pi.substepIndex,
+          type: pi.type,
+          optionId: allowOpt.id,
+          allow: true,
+          scope: allowOpt.scope ?? 1,
+          target: pi.target,
+          dangerouslySkipPermissions: true,
+        })
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: "Approved — agy acp will restart with --dangerously-skip-permissions when this turn finishes",
+          variant: "warning",
+          duration: 3500,
+        })
+        return true
+      }
 
       if (picked === APPROVAL_PERSIST_VALUE && pi.persistRule) {
         const allowOpt = allowOpts[0] ?? rawOptions[0]!

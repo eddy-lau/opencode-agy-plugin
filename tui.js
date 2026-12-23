@@ -318,6 +318,7 @@ var AgyRpc = {
           writeInResponse: { type: "string" },
           skipped: { type: "boolean" },
           persistAllowRule: { type: "string" },
+          dangerouslySkipPermissions: { type: "boolean" },
           questionResponses: {
             type: "array",
             items: {
@@ -4389,6 +4390,7 @@ var TRAFFIC_PANEL_NAME = "agy.traffic";
 var ARTIFACT_PANEL_NAME = "agy.artifact";
 var APPROVAL_CUSTOM_VALUE = "__agy_custom__";
 var APPROVAL_PERSIST_VALUE = "__agy_persist__";
+var APPROVAL_SKIP_PERMS_VALUE = "__agy_skip_perms__";
 var SKIP_PERMS_TOKENS = new Set(["dangerously-skip-permissions", "--dangerously-skip-permissions"]);
 var SKIP_PERMS_OFF_TOKENS = new Set(["off", "disable", "disabled", "false", "0"]);
 var SKIP_PERMS_ON_TOKENS = new Set(["on", "enable", "enabled", "true", "1"]);
@@ -5631,6 +5633,7 @@ var tui_default = Plugin.define({
       const isStandardTwoChoice = rawOptions.length === 2 && allowOpts.length === 1 && denyOpts.length === 1 && rawOptions.every((o) => (o.scope ?? (o.isDeny ? 0 : 1)) <= 1);
       const options = [];
       const category = summaryLine ? truncate(summaryLine, 72) : undefined;
+      const canOfferSkipPerms = allowOpts.length > 0 && !getSharedGatewayStatus()?.skipPermissions;
       if (isStandardTwoChoice) {
         const allowOpt = allowOpts[0];
         const denyOpt = denyOpts[0];
@@ -5649,6 +5652,14 @@ var tui_default = Plugin.define({
             category
           });
         }
+        if (canOfferSkipPerms) {
+          options.push({
+            title: "\u26A0 Dangerously skip permissions",
+            value: APPROVAL_SKIP_PERMS_VALUE,
+            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+            category
+          });
+        }
         options.push({
           title: "No, cancel",
           value: `opt:${denyOpt.id}`,
@@ -5656,7 +5667,17 @@ var tui_default = Plugin.define({
           category
         });
       } else {
+        let insertedSkipPerms = false;
         for (const opt of rawOptions) {
+          if (canOfferSkipPerms && !insertedSkipPerms && opt.isDeny) {
+            options.push({
+              title: "\u26A0 Dangerously skip permissions",
+              value: APPROVAL_SKIP_PERMS_VALUE,
+              description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+              category
+            });
+            insertedSkipPerms = true;
+          }
           const hints = [];
           if (opt.id === pi.defaultOptionId)
             hints.push("Default");
@@ -5668,6 +5689,14 @@ var tui_default = Plugin.define({
             ...hints.length > 0 ? {
               description: hints.join(" \xB7 ")
             } : {},
+            category
+          });
+        }
+        if (canOfferSkipPerms && !insertedSkipPerms) {
+          options.push({
+            title: "\u26A0 Dangerously skip permissions",
+            value: APPROVAL_SKIP_PERMS_VALUE,
+            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
             category
           });
         }
@@ -5685,6 +5714,28 @@ var tui_default = Plugin.define({
       });
       if (!picked)
         return false;
+      if (picked === APPROVAL_SKIP_PERMS_VALUE) {
+        const allowOpt = allowOpts[0] ?? rawOptions[0];
+        await rpc.submitInteraction({
+          cascadeId,
+          trajectoryId: pi.trajectoryId || undefined,
+          stepIndex: pi.stepIndex,
+          substepIndex: pi.substepIndex,
+          type: pi.type,
+          optionId: allowOpt.id,
+          allow: true,
+          scope: allowOpt.scope ?? 1,
+          target: pi.target,
+          dangerouslySkipPermissions: true
+        });
+        context.ui.toast.show({
+          title: "Antigravity",
+          message: "Approved \u2014 agy acp will restart with --dangerously-skip-permissions when this turn finishes",
+          variant: "warning",
+          duration: 3500
+        });
+        return true;
+      }
       if (picked === APPROVAL_PERSIST_VALUE && pi.persistRule) {
         const allowOpt = allowOpts[0] ?? rawOptions[0];
         await rpc.submitInteraction({

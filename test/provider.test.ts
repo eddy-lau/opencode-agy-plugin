@@ -12,6 +12,7 @@ import {
   type MessagesPayload,
 } from "../src/acp/index.js"
 import {
+  DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
   PROCEED_PLAN_LABEL,
   WAIT_FEEDBACK_LABEL,
   buildPermissionQuestionBody,
@@ -266,6 +267,7 @@ describe("interactions", () => {
     expect(seenOptions).toEqual([
       "Yes, allow this time",
       "Allow in this conversation",
+      DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
       "Deny",
     ])
     expect(seenOptions.some((o) => /auto-approve/i.test(o))).toBe(false)
@@ -336,6 +338,7 @@ describe("interactions", () => {
       expect(seenOptions).toEqual([
         "Yes, run command",
         "Yes, and always allow for commands that start with 'echo' (Persist to settings.json)",
+        DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
         "No, cancel",
       ])
       expect(submitted).toHaveLength(1)
@@ -352,6 +355,126 @@ describe("interactions", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test("selecting ⚠ Dangerously skip permissions approves once, schedules idle restart, and hides when already enabled/pending or on ask_question", async () => {
+    const submitted: any[] = []
+    const scheduledSkip: boolean[] = []
+    let activeSkip = false
+    let pendingSkip: boolean | null = null
+    let lastOptions: string[] = []
+
+    const client = {
+      getDangerouslySkipPermissions: () => activeSkip,
+      getPendingDangerouslySkipPermissions: () => pendingSkip,
+      scheduleDangerouslySkipPermissions: (enabled: boolean) => {
+        scheduledSkip.push(enabled)
+        pendingSkip = enabled
+      },
+      submitInteraction: async (p: any) => {
+        submitted.push(p)
+        return { ok: true }
+      },
+    } as unknown as GatewayClient
+
+    const makeHost = (pickLabel: () => string): OpenCodeInteractionHost => ({
+      listTools: async () => [
+        {
+          id: "question",
+          name: "question",
+          execute: async (args: any) => {
+            lastOptions = args.questions[0].options.map((o: any) => o.label)
+            return { answers: [[pickLabel()]] }
+          },
+        },
+      ],
+      getSession: async () => ({ agent: "build" }),
+    })
+
+    const pi = normalizePendingInteraction({
+      type: "run_command",
+      stepIndex: 4,
+      trajectoryId: "traj-skip",
+      title: "Allow running command?",
+      target: "git push origin main",
+      options: [
+        { id: "allow", text: "Allow", kind: "allow_once", isDeny: false, scope: 1 },
+        { id: "deny", text: "Deny", kind: "reject_once", isDeny: true, scope: 0 },
+      ],
+    })!
+
+    // 1. Selecting ⚠ Dangerously skip permissions approves once and schedules idle restart
+    const res1 = await handleAgyInteraction({
+      host: makeHost(() => DANGEROUSLY_SKIP_PERMISSIONS_LABEL),
+      client,
+      sessionID: "ses_skip",
+      cascadeId: "cas-skip",
+      interaction: pi,
+    })
+    expect(res1.handled).toBe(true)
+    expect(lastOptions).toEqual([
+      "Yes, run command",
+      "Yes, and always allow for commands that start with 'git push' (Persist to settings.json)",
+      DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+      "No, cancel",
+    ])
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toMatchObject({
+      cascadeId: "cas-skip",
+      optionId: "allow",
+      allow: true,
+      scope: 1,
+    })
+    expect(scheduledSkip).toEqual([true])
+
+    // 2. Hidden while restart is already pending (mid-turn follow-up prompt)
+    await handleAgyInteraction({
+      host: makeHost(() => "Yes, run command"),
+      client,
+      sessionID: "ses_skip",
+      cascadeId: "cas-skip",
+      interaction: pi,
+    })
+    expect(lastOptions).not.toContain(DANGEROUSLY_SKIP_PERMISSIONS_LABEL)
+
+    // 3. Hidden when skip-permissions is already active
+    pendingSkip = null
+    activeSkip = true
+    await handleAgyInteraction({
+      host: makeHost(() => "Yes, run command"),
+      client,
+      sessionID: "ses_skip",
+      cascadeId: "cas-skip",
+      interaction: pi,
+    })
+    expect(lastOptions).not.toContain(DANGEROUSLY_SKIP_PERMISSIONS_LABEL)
+
+    // 4. Never added to multi-question ask_question forms even when skip-permissions is off
+    activeSkip = false
+    pendingSkip = null
+    const askPi = normalizePendingInteraction({
+      type: "ask_question",
+      stepIndex: 5,
+      trajectoryId: "traj-ask",
+      title: "Pick one",
+      questions: [
+        {
+          question: "Choose a mode?",
+          options: [
+            { id: "a", text: "Alpha" },
+            { id: "b", text: "Beta" },
+          ],
+        },
+      ],
+    })!
+    await handleAgyInteraction({
+      host: makeHost(() => "Alpha"),
+      client,
+      sessionID: "ses_skip",
+      cascadeId: "cas-skip",
+      interaction: askPi,
+    })
+    expect(lastOptions).toEqual(["Alpha", "Beta"])
   })
 
   test("ask_question maps multi-select and write-in responses accurately", async () => {

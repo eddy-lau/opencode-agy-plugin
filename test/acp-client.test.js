@@ -1742,4 +1742,86 @@ describe("official agy acp client & push watcher", () => {
 
     await client.close();
   });
+
+  test("scheduleDangerouslySkipPermissions defers restart until active turn finishes and notifies observers", async () => {
+    let releasePrompt = null;
+    let promptCount = 0;
+    let loadCalls = 0;
+    const events = [];
+
+    const harness = createMockAcpHarness({
+      "session/new": async () => ({
+        sessionId: "sess-sched-skip-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/load": async (params) => {
+        loadCalls += 1;
+        return {
+          sessionId: params.sessionId,
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/prompt": async () => {
+        promptCount += 1;
+        if (promptCount === 1) {
+          return new Promise((resolve) => {
+            releasePrompt = () => resolve({ stopReason: "end_turn" });
+          });
+        }
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const unsub = client.onSkipPermissionsChanged((ev) => events.push(ev));
+
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([["acp"]]);
+    expect(client.getDangerouslySkipPermissions()).toBe(false);
+    expect(client.getPendingDangerouslySkipPermissions()).toBeNull();
+
+    // Start turn 1 (in-flight) and schedule skip-permissions while busy
+    const turn1 = await client.sendMessage({ cascadeId: created.cascadeId, text: "Run command" });
+    for (let i = 0; i < 40 && !releasePrompt; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(typeof releasePrompt).toBe("function");
+    client.scheduleDangerouslySkipPermissions(true);
+
+    // Must NOT restart while turn 1 is still active
+    expect(client.getPendingDangerouslySkipPermissions()).toBe(true);
+    expect(client.getDangerouslySkipPermissions()).toBe(false);
+    expect(harness.spawnCalls).toHaveLength(1);
+    expect(events).toEqual([]);
+
+    // Finish turn 1 -> deferred idle restart triggers automatically
+    releasePrompt();
+    await turn1.turnPromise;
+    for (let i = 0; i < 40 && events.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([
+      ["acp"],
+      ["acp", "--dangerously-skip-permissions"],
+    ]);
+    expect(client.getDangerouslySkipPermissions()).toBe(true);
+    expect(client.getPendingDangerouslySkipPermissions()).toBeNull();
+    expect(events).toEqual([{ skipPermissions: true, restarted: true }]);
+
+    // Next turn resumes transparently on the restarted subprocess
+    const turn2 = await client.sendMessage({
+      cascadeId: created.cascadeId,
+      text: "Follow up",
+      waitForCompletion: true,
+    });
+    expect(turn2.cascadeId).toBe(created.cascadeId);
+    expect(loadCalls).toBe(1);
+    expect(client.getDangerouslySkipPermissions()).toBe(true);
+
+    unsub();
+    await client.close();
+  });
 });

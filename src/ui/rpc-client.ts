@@ -56,6 +56,7 @@ export interface TypedAgyRpcClient {
     writeInResponse?: string
     skipped?: boolean
     persistAllowRule?: string
+    dangerouslySkipPermissions?: boolean
     questionResponses?: RpcQuestionResponseInput[]
   }): Promise<{ ok: boolean }>
   proceed(input: {

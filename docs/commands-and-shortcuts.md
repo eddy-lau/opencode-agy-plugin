@@ -83,7 +83,7 @@ Switching modes via `Shift+Tab`, `Ctrl+T`, `/agy-mode`, `/agy:proceed`, or click
 
 | Command | Description |
 |---|---|
-| `/agy-approve` | Open a modal to explicitly answer a pending `agy` permission prompt or elicitation question (also accessible from the `session.composer.top` warning banner if the native question dock was dismissed). |
+| `/agy-approve` | Open a modal to explicitly answer a pending `agy` permission prompt (`Yes`, optional `Persist to settings.json`, `⚠ Dangerously skip permissions` to approve once and restart `agy acp` with `--dangerously-skip-permissions` when idle, `No, cancel`, or write-in steering) or elicitation question (also accessible from the `session.composer.top` warning banner if the native question dock was dismissed). |
 | `/agy-permissions` | List and remove persisted `allow` / `deny` / `ask` permission rules in `~/.gemini/antigravity-cli/settings.json` (with automatic idle `agy acp` reload after removal). |
 | `/agy-login` | Sign in via official ACP `authenticate` (`oauth-personal`, `gemini-api-key`, `agent-platform`) directly inside OpenCode. |
 | `/agy-logout` | Sign out via official ACP `logout` (with confirmation). |

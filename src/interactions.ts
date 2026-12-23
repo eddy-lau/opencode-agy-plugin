@@ -8,6 +8,9 @@ import { derivePersistRule, persistAgyPermissionAllowRule } from "./permissions.
 
 export const PROCEED_PLAN_LABEL = "Proceed with plan"
 export const WAIT_FEEDBACK_LABEL = "Wait (reply with feedback)"
+export const DANGEROUSLY_SKIP_PERMISSIONS_LABEL = "⚠ Dangerously skip permissions"
+export const DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION =
+  "Allow this action once and restart agy acp with --dangerously-skip-permissions when idle"
 
 export interface OpenCodeQuestionOption {
   label: string
@@ -571,8 +574,14 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
 
   const persistRule = isStandardTwoChoiceAcp ? derivePersistRule(pi) : null
   let persistLabel = ""
+  let skipPermsLabel = ""
   const primaryAllowOpt = allowOptions[0] ?? rawOptions[0]!
   const primaryDenyOpt = denyOptions[0]
+  const canScheduleSkipPerms =
+    Boolean(primaryAllowOpt) &&
+    !primaryAllowOpt.isDeny &&
+    !client.getDangerouslySkipPermissions?.() &&
+    client.getPendingDangerouslySkipPermissions?.() !== true
 
   if (isStandardTwoChoiceAcp && primaryDenyOpt) {
     const copy = permissionChoiceCopy(pi.type)
@@ -591,6 +600,18 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       })
     }
 
+    if (canScheduleSkipPerms) {
+      skipPermsLabel = makeUniqueLabel(
+        DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+        usedLabels,
+        DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+      )
+      options.push({
+        label: skipPermsLabel,
+        description: DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION,
+      })
+    }
+
     const denyLabel = makeUniqueLabel(copy.denyLabel, usedLabels, copy.denyLabel)
     labelToOption.set(denyLabel, primaryDenyOpt)
     options.push({
@@ -598,8 +619,21 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       description: copy.denyDescription,
     })
   } else {
+    let insertedSkipPerms = false
     for (let i = 0; i < rawOptions.length; i++) {
       const opt = rawOptions[i]!
+      if (canScheduleSkipPerms && !insertedSkipPerms && opt.isDeny) {
+        skipPermsLabel = makeUniqueLabel(
+          DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+          usedLabels,
+          DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+        )
+        options.push({
+          label: skipPermsLabel,
+          description: DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION,
+        })
+        insertedSkipPerms = true
+      }
       const label = makeUniqueLabel(opt.text || opt.id, usedLabels, `Option ${i + 1}`)
       labelToOption.set(label, opt)
       const hints: string[] = []
@@ -608,6 +642,17 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       options.push({
         label,
         description: hints.join(" · "),
+      })
+    }
+    if (canScheduleSkipPerms && !insertedSkipPerms) {
+      skipPermsLabel = makeUniqueLabel(
+        DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+        usedLabels,
+        DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
+      )
+      options.push({
+        label: skipPermsLabel,
+        description: DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION,
       })
     }
   }
@@ -660,6 +705,27 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
       source: "opencode-agy-plugin",
     })
     return { handled: true, cancelled: true, summary: `Dismissed: ${labelTitle}` }
+  }
+
+  if (skipPermsLabel && first === skipPermsLabel) {
+    await client.submitInteraction({
+      cascadeId,
+      trajectoryId,
+      interaction: pi,
+      type: pi.type,
+      optionId: primaryAllowOpt.id,
+      allow: true,
+      scope: primaryAllowOpt.scope ?? 1,
+      target: pi.target || "",
+      writeInResponse: "",
+      skipped: false,
+      source: "opencode-agy-plugin",
+    })
+    client.scheduleDangerouslySkipPermissions?.(true)
+    return {
+      handled: true,
+      summary: `Approved & scheduled --dangerously-skip-permissions: ${labelTitle}`,
+    }
   }
 
   if (persistRule && persistLabel && first === persistLabel) {

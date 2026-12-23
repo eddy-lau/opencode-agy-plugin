@@ -78,6 +78,8 @@ export function createAcpClient(options = {}) {
   let inFlightUsage = null;
   let settingsReloadPending = false;
   let settingsReloadInFlight = null;
+  let pendingSkipPermissions = null;
+  const skipPermissionsListeners = new Set();
 
   function isWaitingForPermissionError(err) {
     const msg = String(err?.message || err || "");
@@ -243,9 +245,38 @@ export function createAcpClient(options = {}) {
     return false;
   }
 
-  async function maybeReloadAfterSettingsUpdate() {
-    if (!settingsReloadPending || settingsReloadInFlight) return;
+  async function maybeApplyPendingRestart() {
+    if (settingsReloadInFlight) return;
+    if (pendingSkipPermissions === null && !settingsReloadPending) return;
     if (hasAnyBusySession()) return;
+
+    if (pendingSkipPermissions !== null) {
+      const targetSkip = pendingSkipPermissions;
+      pendingSkipPermissions = null;
+      settingsReloadPending = false; // restart reloads settings.json too
+      const job = (async () => {
+        const res = await transport.setDangerouslySkipPermissions(targetSkip);
+        await transport.ensureConnected();
+        for (const fn of [...skipPermissionsListeners]) {
+          try {
+            fn({
+              skipPermissions: Boolean(res?.skipPermissions ?? targetSkip),
+              restarted: Boolean(res?.restarted),
+            });
+          } catch {
+            // ignore observer errors
+          }
+        }
+      })()
+        .catch(() => {})
+        .finally(() => {
+          if (settingsReloadInFlight === job) settingsReloadInFlight = null;
+        });
+      settingsReloadInFlight = job;
+      await job;
+      return;
+    }
+
     settingsReloadPending = false;
     const job = transport
       .restart("settings.json permissions updated")
@@ -259,14 +290,36 @@ export function createAcpClient(options = {}) {
 
   function scheduleSettingsReload() {
     settingsReloadPending = true;
-    void maybeReloadAfterSettingsUpdate().catch(() => {});
+    void maybeApplyPendingRestart().catch(() => {});
+  }
+
+  function getPendingDangerouslySkipPermissions() {
+    return pendingSkipPermissions;
+  }
+
+  function scheduleDangerouslySkipPermissions(enabled) {
+    const next = Boolean(enabled);
+    if (transport.dangerouslySkipPermissions === next) {
+      pendingSkipPermissions = null;
+      return;
+    }
+    pendingSkipPermissions = next;
+    void maybeApplyPendingRestart().catch(() => {});
+  }
+
+  function onSkipPermissionsChanged(listener) {
+    if (typeof listener !== "function") return () => {};
+    skipPermissionsListeners.add(listener);
+    return () => {
+      skipPermissionsListeners.delete(listener);
+    };
   }
 
   async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false, preferResume = false } = {}) {
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
-    } else if (settingsReloadPending && !hasAnyBusySession()) {
-      await maybeReloadAfterSettingsUpdate();
+    } else if ((settingsReloadPending || pendingSkipPermissions !== null) && !hasAnyBusySession()) {
+      await maybeApplyPendingRestart();
     }
     const existing = store.sessions.get(cascadeId);
     if (existing?.loaded && (!forceReload || existing.isBusy)) {
@@ -415,7 +468,7 @@ export function createAcpClient(options = {}) {
           stopReason: res?.stopReason || "end_turn",
           usage: res?.usage || null,
         });
-        void maybeReloadAfterSettingsUpdate().catch(() => {});
+        void maybeApplyPendingRestart().catch(() => {});
         return res;
       } catch (err) {
         if (allowRetryOnSteerUnlock && isWaitingForPermissionError(err)) {
@@ -429,11 +482,11 @@ export function createAcpClient(options = {}) {
               stopReason: retryRes?.stopReason || "end_turn",
               usage: retryRes?.usage || null,
             });
-            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            void maybeApplyPendingRestart().catch(() => {});
             return retryRes;
           } catch (retryErr) {
             store.finishPromptTurn(cascadeId, { error: retryErr });
-            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            void maybeApplyPendingRestart().catch(() => {});
             throw retryErr;
           }
         }
@@ -449,17 +502,17 @@ export function createAcpClient(options = {}) {
               stopReason: retryRes?.stopReason || "end_turn",
               usage: retryRes?.usage || null,
             });
-            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            void maybeApplyPendingRestart().catch(() => {});
             return retryRes;
           } catch (retryErr) {
             store.finishPromptTurn(cascadeId, { error: retryErr });
-            void maybeReloadAfterSettingsUpdate().catch(() => {});
+            void maybeApplyPendingRestart().catch(() => {});
             throw retryErr;
           }
         }
 
         store.finishPromptTurn(cascadeId, { error: err });
-        void maybeReloadAfterSettingsUpdate().catch(() => {});
+        void maybeApplyPendingRestart().catch(() => {});
         throw err;
       } finally {
         untrack();
@@ -533,6 +586,10 @@ export function createAcpClient(options = {}) {
 
   async function setDangerouslySkipPermissions(enabled) {
     const next = Boolean(enabled);
+    pendingSkipPermissions = null;
+    if (settingsReloadInFlight) {
+      await settingsReloadInFlight;
+    }
     if (transport.dangerouslySkipPermissions === next) {
       await transport.ensureConnected();
       return { skipPermissions: next, restarted: false };
@@ -753,8 +810,8 @@ export function createAcpClient(options = {}) {
   async function createSession({ workspaceDir, prompt = "", promptBlocks, model, mode, thoughtLevel, additionalDirectories, waitForCompletion = false } = {}) {
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
-    } else if (settingsReloadPending && !hasAnyBusySession()) {
-      await maybeReloadAfterSettingsUpdate();
+    } else if ((settingsReloadPending || pendingSkipPermissions !== null) && !hasAnyBusySession()) {
+      await maybeApplyPendingRestart();
     }
     await transport.ensureConnected();
     const canonicalDir = canonicalizePath(workspaceDir || defaultCwd);
@@ -838,8 +895,8 @@ export function createAcpClient(options = {}) {
     }
     if (settingsReloadInFlight) {
       await settingsReloadInFlight;
-    } else if (settingsReloadPending && !hasAnyBusySession()) {
-      await maybeReloadAfterSettingsUpdate();
+    } else if ((settingsReloadPending || pendingSkipPermissions !== null) && !hasAnyBusySession()) {
+      await maybeApplyPendingRestart();
     }
     await transport.ensureConnected();
     const targetCwd = resolveSessionCwd(cascadeId, cwd);
@@ -1254,6 +1311,9 @@ export function createAcpClient(options = {}) {
   }
 
   async function close() {
+    pendingSkipPermissions = null;
+    settingsReloadPending = false;
+    skipPermissionsListeners.clear();
     await transport.close();
   }
 
@@ -1262,7 +1322,10 @@ export function createAcpClient(options = {}) {
     transport: "acp",
     isConnected,
     getDangerouslySkipPermissions,
+    getPendingDangerouslySkipPermissions,
     setDangerouslySkipPermissions,
+    scheduleDangerouslySkipPermissions,
+    onSkipPermissionsChanged,
     scheduleSettingsReload,
     getStatus,
     authenticate,

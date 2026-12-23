@@ -429,7 +429,12 @@ export interface GatewayClient {
   transport: "acp";
   isConnected(): boolean;
   getDangerouslySkipPermissions(): boolean;
+  getPendingDangerouslySkipPermissions?(): boolean | null;
   setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;
+  scheduleDangerouslySkipPermissions?(enabled: boolean): void;
+  onSkipPermissionsChanged?(
+    listener: (event: { skipPermissions: boolean; restarted: boolean }) => void,
+  ): () => void;
   scheduleSettingsReload?(): void;
   getStatus(): Promise<GatewayStatus>;
   authenticate?(opts: { methodId: string; apiKey?: string }): Promise<{ ok: boolean; methodId: string; result: unknown }>;

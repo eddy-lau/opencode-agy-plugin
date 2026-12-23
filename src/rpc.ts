@@ -676,6 +676,7 @@ export const AgyRpc = {
           writeInResponse: { type: "string" },
           skipped: { type: "boolean" },
           persistAllowRule: { type: "string" },
+          dangerouslySkipPermissions: { type: "boolean" },
           questionResponses: {
             type: "array",
             items: {

@@ -56,9 +56,10 @@ After installing via `install.sh` or `opencode plugin add github:eddy-lau/openco
 
 1. **`Yes, run command`** (or corresponding action label) — approves this single tool call (`allow_once`).
 2. **`Yes, and always allow <rule> (Persist to settings.json)`** *(when a clean rule can be derived)* — atomically persists the allow rule into `~/.gemini/antigravity-cli/settings.json` (`permissions.allow`) and schedules an idle `agy acp` reload so Antigravity's own policy engine enforces it going forward.
-3. **`No, cancel`** — denies the call (`deny`).
-4. **`Type your own answer`** — denies the blocked call, waits for the terminal tool unlock, and steers `agy` with your written instruction via `session/prompt`.
-5. **`Esc`** — dismisses the dialog and replies `outcome: "cancelled"` cleanly to `agy acp`.
+3. **`⚠ Dangerously skip permissions`** *(when not already active or queued)* — approves this single tool call (`allow_once`) and schedules an automatic idle restart of `agy acp` with Google's official `--dangerously-skip-permissions` flag as soon as the current turn completes (zero client-side auto-approval).
+4. **`No, cancel`** — denies the call (`deny`).
+5. **`Type your own answer`** — denies the blocked call, waits for the terminal tool unlock, and steers `agy` with your written instruction via `session/prompt`.
+6. **`Esc`** — dismisses the dialog and replies `outcome: "cancelled"` cleanly to `agy acp`.
 
 If a permission dialog is dismissed or missed, a resilient warning banner appears in `session.composer.top` and `/agy-approve` reopens the pending interaction anytime.
 
@@ -69,6 +70,7 @@ Run `/agy-permissions` to view all `allow`, `deny`, and `ask` rules persisted in
 ### Opt-In `--dangerously-skip-permissions`
 
 If you intentionally want unattended execution (equivalent to running `agy --dangerously-skip-permissions` in the terminal), you can opt in via:
+- Permission modal choice: select **`⚠ Dangerously skip permissions`** right inside the interactive approval prompt (or `/agy-approve`) to approve the current action once and automatically restart `agy acp` with `--dangerously-skip-permissions` once the in-flight turn finishes (any remaining permission prompts within the same in-flight turn still prompt interactively, with zero client-side auto-approval).
 - Runtime command: `/agy dangerously-skip-permissions` (restarts the single `agy acp` subprocess in place with official `--dangerously-skip-permissions` when idle; refuses with `409 busy` if a turn is active).
 - Startup option: `"dangerouslySkipPermissions": true` in `opencode.json`.
 
