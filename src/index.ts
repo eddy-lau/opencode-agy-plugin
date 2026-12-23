@@ -1317,6 +1317,14 @@ export default Plugin.define({
               }
               persistAgyPermissionAllowRule(persistRule)
             }
+            if (req.dangerouslySkipPermissions === true && typeof client.enableDangerouslySkipPermissionsNow === "function") {
+              await client.enableDangerouslySkipPermissionsNow({
+                cascadeId: req.cascadeId,
+                optionId: req.optionId ?? "",
+                scope: req.scope ?? 1,
+              })
+              return { ok: true }
+            }
             const trajectoryId =
               req.trajectoryId ||
               trajectoryIdByCascade.get(req.cascadeId) ||

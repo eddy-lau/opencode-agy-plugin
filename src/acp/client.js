@@ -240,9 +240,27 @@ export function createAcpClient(options = {}) {
 
   function hasAnyBusySession() {
     for (const sess of store.sessions.values()) {
-      if (sess.isBusy || sess.pendingPermissions.length > 0) return true;
+      if (sess.isBusy || sess.restarting || sess.pendingPermissions.length > 0) return true;
     }
     return false;
+  }
+
+  function hasOtherBusySession(excludeCascadeId) {
+    for (const [id, sess] of store.sessions.entries()) {
+      if (id === excludeCascadeId) continue;
+      if (sess.isBusy || sess.restarting || sess.pendingPermissions.length > 0) return true;
+    }
+    return false;
+  }
+
+  function notifySkipPermissionsChanged(event) {
+    for (const fn of [...skipPermissionsListeners]) {
+      try {
+        fn(event);
+      } catch {
+        // ignore observer errors
+      }
+    }
   }
 
   async function maybeApplyPendingRestart() {
@@ -257,16 +275,10 @@ export function createAcpClient(options = {}) {
       const job = (async () => {
         const res = await transport.setDangerouslySkipPermissions(targetSkip);
         await transport.ensureConnected();
-        for (const fn of [...skipPermissionsListeners]) {
-          try {
-            fn({
-              skipPermissions: Boolean(res?.skipPermissions ?? targetSkip),
-              restarted: Boolean(res?.restarted),
-            });
-          } catch {
-            // ignore observer errors
-          }
-        }
+        notifySkipPermissionsChanged({
+          skipPermissions: Boolean(res?.skipPermissions ?? targetSkip),
+          restarted: Boolean(res?.restarted),
+        });
       })()
         .catch(() => {})
         .finally(() => {
@@ -313,6 +325,97 @@ export function createAcpClient(options = {}) {
     return () => {
       skipPermissionsListeners.delete(listener);
     };
+  }
+
+  /**
+   * Explicitly switches the owned `agy acp` subprocess to Google's official
+   * `--dangerously-skip-permissions` flag in response to a user clicking
+   * `⚠ Dangerously skip permissions` inside a permission prompt.
+   *
+   * When only this session is active, cancels the blocked turn cleanly,
+   * restarts `agy acp --dangerously-skip-permissions` immediately, resumes the
+   * conversation via fast `session/resume`, and sends `"Continue."` so every
+   * remaining command in the current task runs with zero further prompts.
+   *
+   * If another session on the shared subprocess is actively running, falls back
+   * safely to approving this single action (`allow_once`) and scheduling the
+   * restart for when all sessions become idle.
+   */
+  async function enableDangerouslySkipPermissionsNow({
+    cascadeId,
+    interaction,
+    optionId = "",
+    scope = 1,
+    continueText = "Continue.",
+  } = {}) {
+    if (!cascadeId) {
+      throw new GatewayError("cascadeId is required", { code: "invalid_params" });
+    }
+
+    if (transport.dangerouslySkipPermissions) {
+      await submitInteraction({
+        cascadeId,
+        interaction,
+        optionId,
+        allow: true,
+        scope,
+        skipped: false,
+      });
+      return { ok: true, immediate: false, scheduled: false, skipPermissions: true };
+    }
+
+    // Don't interrupt another active session sharing this subprocess
+    if (hasOtherBusySession(cascadeId)) {
+      await submitInteraction({
+        cascadeId,
+        interaction,
+        optionId,
+        allow: true,
+        scope,
+        skipped: false,
+      });
+      scheduleDangerouslySkipPermissions(true);
+      return { ok: true, immediate: false, scheduled: true, skipPermissions: false };
+    }
+
+    store.setSessionRestarting(cascadeId, true);
+    try {
+      // 1. Cancel the pending permission on the old non-skip subprocess (so the blocked command does not run twice)
+      await submitInteraction({
+        cascadeId,
+        interaction,
+        skipped: true,
+      });
+
+      // 2. Stop the in-flight turn on the old subprocess cleanly
+      await stopCascade(cascadeId).catch(() => {});
+
+      // 3. Immediately restart `agy acp` with official `--dangerously-skip-permissions`
+      pendingSkipPermissions = null;
+      settingsReloadPending = false;
+      const res = await transport.setDangerouslySkipPermissions(true);
+      await transport.ensureConnected();
+      notifySkipPermissionsChanged({
+        skipPermissions: Boolean(res?.skipPermissions ?? true),
+        restarted: Boolean(res?.restarted),
+      });
+
+      // 4. Resume the exact same conversation on the restarted subprocess and continue immediately
+      const sent = await sendMessage({
+        cascadeId,
+        text: continueText,
+        waitForCompletion: false,
+      });
+      return {
+        ok: true,
+        immediate: true,
+        scheduled: false,
+        skipPermissions: Boolean(res?.skipPermissions ?? true),
+        turnPromise: sent.turnPromise,
+      };
+    } finally {
+      store.setSessionRestarting(cascadeId, false);
+    }
   }
 
   async function ensureSessionLoaded(cascadeId, { cwd, forceReload = false, preferResume = false } = {}) {
@@ -1325,6 +1428,7 @@ export function createAcpClient(options = {}) {
     getPendingDangerouslySkipPermissions,
     setDangerouslySkipPermissions,
     scheduleDangerouslySkipPermissions,
+    enableDangerouslySkipPermissionsNow,
     onSkipPermissionsChanged,
     scheduleSettingsReload,
     getStatus,

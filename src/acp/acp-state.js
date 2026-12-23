@@ -577,6 +577,7 @@ export class AcpSessionStore {
         stepCounter: 0,
         activePromptCount: 0,
         isBusy: false,
+        restarting: false,
         lastError: null,
         currentModelId: null,
         currentModeId: this.defaultModeId || "default",
@@ -1356,12 +1357,20 @@ export class AcpSessionStore {
    * @param {string} sessionId
    * @param {{ limit?: number }} [opts]
    */
+  setSessionRestarting(sessionId, restarting) {
+    const sess = this.ensureSession(sessionId);
+    sess.restarting = Boolean(restarting);
+    if (!sess.restarting) {
+      this._emitUpdate(sessionId);
+    }
+  }
+
   getSnapshot(sessionId, opts = {}) {
     const sess = this.sessions.get(sessionId);
     if (!sess) return null;
 
     const pending = sess.pendingPermissions[0]?.interaction || null;
-    const isBusy = Boolean(sess.isBusy);
+    const isBusy = Boolean(sess.isBusy || sess.restarting);
     const hasError = Boolean(sess.lastError && !isBusy && !pending);
     const resolvedStatus = pending ? "ACTION" : isBusy ? "RUNNING" : hasError ? "ERROR" : "IDLE";
 
@@ -1420,7 +1429,7 @@ export class AcpSessionStore {
     const repoName = cwd ? basenameFromUri(cwd) : null;
 
     const pending = live?.pendingPermissions?.[0]?.interaction || null;
-    const isBusy = Boolean(live?.isBusy);
+    const isBusy = Boolean(live?.isBusy || live?.restarting);
     const hasError = Boolean(live?.lastError && !isBusy && !pending);
     const resolvedStatus = pending ? "ACTION" : isBusy ? "RUNNING" : hasError ? "ERROR" : "IDLE";
 

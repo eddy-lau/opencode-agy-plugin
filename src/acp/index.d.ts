@@ -432,6 +432,19 @@ export interface GatewayClient {
   getPendingDangerouslySkipPermissions?(): boolean | null;
   setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;
   scheduleDangerouslySkipPermissions?(enabled: boolean): void;
+  enableDangerouslySkipPermissionsNow?(opts: {
+    cascadeId: string;
+    interaction?: PendingInteraction;
+    optionId?: string;
+    scope?: number;
+    continueText?: string;
+  }): Promise<{
+    ok: boolean;
+    immediate: boolean;
+    scheduled: boolean;
+    skipPermissions: boolean;
+    turnPromise?: Promise<unknown>;
+  }>;
   onSkipPermissionsChanged?(
     listener: (event: { skipPermissions: boolean; restarted: boolean }) => void,
   ): () => void;

@@ -1370,7 +1370,7 @@ export default Plugin.define({
           options.push({
             title: "⚠ Dangerously skip permissions",
             value: APPROVAL_SKIP_PERMS_VALUE,
-            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+            description: "Restart agy acp with --dangerously-skip-permissions and continue immediately",
             category,
           })
         }
@@ -1387,7 +1387,7 @@ export default Plugin.define({
             options.push({
               title: "⚠ Dangerously skip permissions",
               value: APPROVAL_SKIP_PERMS_VALUE,
-              description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+              description: "Restart agy acp with --dangerously-skip-permissions and continue immediately",
               category,
             })
             insertedSkipPerms = true
@@ -1406,7 +1406,7 @@ export default Plugin.define({
           options.push({
             title: "⚠ Dangerously skip permissions",
             value: APPROVAL_SKIP_PERMS_VALUE,
-            description: "Allow once and restart agy acp with --dangerously-skip-permissions when idle",
+            description: "Restart agy acp with --dangerously-skip-permissions and continue immediately",
             category,
           })
         }
@@ -1441,8 +1441,8 @@ export default Plugin.define({
           dangerouslySkipPermissions: true,
         })
         context.ui.toast.show({
-          title: "Antigravity",
-          message: "Approved — agy acp will restart with --dangerously-skip-permissions when this turn finishes",
+          title: "Antigravity (--dangerously-skip-permissions)",
+          message: "Restarted agy acp with --dangerously-skip-permissions and continuing",
           variant: "warning",
           duration: 3500,
         })

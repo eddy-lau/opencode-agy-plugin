@@ -1824,4 +1824,122 @@ describe("official agy acp client & push watcher", () => {
     unsub();
     await client.close();
   });
+
+  test("enableDangerouslySkipPermissionsNow restarts mid-turn immediately, resumes, and continues without further prompts", async () => {
+    const clientReplies = [];
+    const promptTexts = [];
+    const events = [];
+    let releaseTurn1 = null;
+
+    const harness = createMockAcpHarness({
+      initialize: async () => ({
+        protocolVersion: 1,
+        agentInfo: { name: "Antigravity ACP Server", version: "1.6.2" },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, load: {}, list: {}, close: {} },
+        },
+      }),
+      "session/new": async () => ({
+        sessionId: "sess-now-skip-1",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/resume": async (params) => ({
+        sessionId: params.sessionId,
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": async (params, { push }) => {
+        const txt = params.prompt?.[0]?.text || "";
+        promptTexts.push(txt);
+        if (promptTexts.length === 1) {
+          push({
+            jsonrpc: "2.0",
+            id: "perm-now-1",
+            method: "session/request_permission",
+            params: {
+              sessionId: params.sessionId,
+              toolCall: {
+                toolCallId: "tc-now-1",
+                name: "run_command",
+                kind: "execute",
+                title: "yt-dlp test",
+                rawInput: { CommandLine: "yt-dlp test" },
+              },
+              options: [
+                { optionId: "allow", name: "Allow", kind: "allow_once" },
+                { optionId: "deny", name: "Deny", kind: "reject_once" },
+              ],
+            },
+          });
+          return new Promise((resolve) => {
+            releaseTurn1 = () => resolve({ stopReason: "cancelled" });
+          });
+        }
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ALL_COMMANDS_RAN_CLEANLY" },
+              messageId: "m-cont",
+            },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+      "session/cancel": () => {
+        releaseTurn1?.();
+      },
+      onClientResponse(msg) {
+        clientReplies.push(msg);
+        if (msg.id === "perm-now-1") {
+          // Simulating agy acp ending the turn on cancelled permission
+          releaseTurn1?.();
+        }
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const unsub = client.onSkipPermissionsChanged((ev) => events.push(ev));
+
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "Run two commands" });
+    for (let i = 0; i < 40 && !client.getCachedSnapshot(created.cascadeId)?.pendingInteraction; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    const pi = client.getCachedSnapshot(created.cascadeId)?.pendingInteraction;
+    expect(pi).toBeTruthy();
+
+    // User clicks ⚠ Dangerously skip permissions
+    const res = await client.enableDangerouslySkipPermissionsNow({
+      cascadeId: created.cascadeId,
+      interaction: pi,
+      optionId: "allow",
+    });
+    expect(res.immediate).toBe(true);
+    expect(res.skipPermissions).toBe(true);
+    await res.turnPromise;
+
+    // Permission was cancelled on old subprocess (not executed twice), subprocess restarted with flag, resumed & continued
+    expect(clientReplies[0]).toEqual({
+      jsonrpc: "2.0",
+      id: "perm-now-1",
+      result: { outcome: { outcome: "cancelled" } },
+    });
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([
+      ["acp"],
+      ["acp", "--dangerously-skip-permissions"],
+    ]);
+    expect(promptTexts).toEqual(["Run two commands", "Continue."]);
+    expect(events).toEqual([{ skipPermissions: true, restarted: true }]);
+    expect(client.getCachedSnapshot(created.cascadeId)?.messages.some((m) => m.text?.includes("ALL_COMMANDS_RAN_CLEANLY"))).toBe(true);
+
+    unsub();
+    await client.close();
+  });
 });

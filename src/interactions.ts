@@ -10,7 +10,7 @@ export const PROCEED_PLAN_LABEL = "Proceed with plan"
 export const WAIT_FEEDBACK_LABEL = "Wait (reply with feedback)"
 export const DANGEROUSLY_SKIP_PERMISSIONS_LABEL = "⚠ Dangerously skip permissions"
 export const DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION =
-  "Allow this action once and restart agy acp with --dangerously-skip-permissions when idle"
+  "Restart agy acp with --dangerously-skip-permissions and continue immediately"
 
 export interface OpenCodeQuestionOption {
   label: string
@@ -708,6 +708,20 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
   }
 
   if (skipPermsLabel && first === skipPermsLabel) {
+    if (typeof client.enableDangerouslySkipPermissionsNow === "function") {
+      const switched = await client.enableDangerouslySkipPermissionsNow({
+        cascadeId,
+        interaction: pi,
+        optionId: primaryAllowOpt.id,
+        scope: primaryAllowOpt.scope ?? 1,
+      })
+      return {
+        handled: true,
+        summary: switched.immediate
+          ? `Restarted with --dangerously-skip-permissions & continuing: ${labelTitle}`
+          : `Approved & scheduled --dangerously-skip-permissions: ${labelTitle}`,
+      }
+    }
     await client.submitInteraction({
       cascadeId,
       trajectoryId,

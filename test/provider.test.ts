@@ -360,6 +360,7 @@ describe("interactions", () => {
   test("selecting ⚠ Dangerously skip permissions approves once, schedules idle restart, and hides when already enabled/pending or on ask_question", async () => {
     const submitted: any[] = []
     const scheduledSkip: boolean[] = []
+    const immediateCalls: any[] = []
     let activeSkip = false
     let pendingSkip: boolean | null = null
     let lastOptions: string[] = []
@@ -370,6 +371,11 @@ describe("interactions", () => {
       scheduleDangerouslySkipPermissions: (enabled: boolean) => {
         scheduledSkip.push(enabled)
         pendingSkip = enabled
+      },
+      enableDangerouslySkipPermissionsNow: async (args: any) => {
+        immediateCalls.push(args)
+        activeSkip = true
+        return { ok: true, immediate: true, scheduled: false, skipPermissions: true }
       },
       submitInteraction: async (p: any) => {
         submitted.push(p)
@@ -403,7 +409,7 @@ describe("interactions", () => {
       ],
     })!
 
-    // 1. Selecting ⚠ Dangerously skip permissions approves once and schedules idle restart
+    // 1. Selecting ⚠ Dangerously skip permissions restarts immediately via enableDangerouslySkipPermissionsNow
     const res1 = await handleAgyInteraction({
       host: makeHost(() => DANGEROUSLY_SKIP_PERMISSIONS_LABEL),
       client,
@@ -418,16 +424,17 @@ describe("interactions", () => {
       DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
       "No, cancel",
     ])
-    expect(submitted).toHaveLength(1)
-    expect(submitted[0]).toMatchObject({
+    expect(immediateCalls).toHaveLength(1)
+    expect(immediateCalls[0]).toMatchObject({
       cascadeId: "cas-skip",
       optionId: "allow",
-      allow: true,
       scope: 1,
     })
-    expect(scheduledSkip).toEqual([true])
+    expect(submitted).toHaveLength(0)
 
-    // 2. Hidden while restart is already pending (mid-turn follow-up prompt)
+    // 2. Hidden while restart is already pending (mid-turn follow-up prompt when another session was busy)
+    activeSkip = false
+    pendingSkip = true
     await handleAgyInteraction({
       host: makeHost(() => "Yes, run command"),
       client,
@@ -436,6 +443,7 @@ describe("interactions", () => {
       interaction: pi,
     })
     expect(lastOptions).not.toContain(DANGEROUSLY_SKIP_PERMISSIONS_LABEL)
+    expect(scheduledSkip).toEqual([])
 
     // 3. Hidden when skip-permissions is already active
     pendingSkip = null
