@@ -219,6 +219,29 @@ export interface ModelsPayload {
   desktopActiveModelName: string | null;
 }
 
+export interface UsageBucket {
+  id: string;
+  name: string;
+  window?: string;
+  remainingFraction: number;
+  remainingPercent: number;
+  resetTime?: string;
+  description?: string;
+}
+
+export interface UsageGroup {
+  name: string;
+  description?: string;
+  buckets: UsageBucket[];
+}
+
+export interface UsagePayload {
+  groups: UsageGroup[];
+  description?: string;
+  fetchedAt: string;
+  cached?: boolean;
+}
+
 export interface ModeRecord {
   id: string;
   name: string;
@@ -290,6 +313,7 @@ export function mergeIncrementalMessages(
 ): CascadeMessage[];
 export function normalizeModelsPayload(raw: Record<string, unknown>): ModelsPayload;
 export function parseAgyModelsOutput(stdout: string): ModelRecord[];
+export function parseAgyUsageOutput(stdout: string, now?: Date): UsagePayload;
 export function resolveCanonicalModel(query: string, models: ModelRecord[]): ModelRecord;
 export function normalizeSlashCommands(raw: unknown): SlashCommand[];
 export function canonicalizePromptSlash(
@@ -352,6 +376,7 @@ export interface GatewayClient {
   getCachedSnapshot(cascadeId: string, opts?: { limit?: number }): MessagesPayload | null;
   getModels(opts?: { force?: boolean }): Promise<ModelsPayload>;
   resolveModel(query: string, opts?: { force?: boolean }): Promise<ModelRecord>;
+  getUsage(opts?: { force?: boolean; cacheTtlMs?: number }): Promise<UsagePayload>;
   getModes(): Promise<ModeRecord[]>;
   setMode(cascadeId: string, modeId: string): Promise<{ cascadeId: string; modeId: string }>;
   setModel(cascadeId: string, modelId: string): Promise<{ cascadeId: string; modelId: string }>;

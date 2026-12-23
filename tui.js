@@ -205,6 +205,41 @@ var TrafficEntrySchema = {
   required: ["seq", "timestamp", "layer", "direction", "kind", "target", "summary", "isNoise", "bytes", "payload"],
   additionalProperties: false
 };
+var UsageBucketSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    window: { type: "string" },
+    remainingFraction: { type: "number" },
+    remainingPercent: { type: "number" },
+    resetTime: { type: "string" },
+    description: { type: "string" }
+  },
+  required: ["id", "name", "remainingFraction", "remainingPercent"],
+  additionalProperties: false
+};
+var UsageGroupSchema = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    description: { type: "string" },
+    buckets: { type: "array", items: UsageBucketSchema }
+  },
+  required: ["name", "buckets"],
+  additionalProperties: false
+};
+var UsageResponseSchema = {
+  type: "object",
+  properties: {
+    groups: { type: "array", items: UsageGroupSchema },
+    description: { type: "string" },
+    fetchedAt: { type: "string" },
+    cached: { type: "boolean" }
+  },
+  required: ["groups", "fetchedAt"],
+  additionalProperties: false
+};
 var AgyRpc = {
   id: "agy",
   methods: {
@@ -634,6 +669,17 @@ var AgyRpc = {
       },
       errors: CommonErrors
     },
+    usageGet: {
+      input: {
+        type: "object",
+        properties: {
+          force: { type: "boolean" }
+        },
+        additionalProperties: false
+      },
+      output: UsageResponseSchema,
+      errors: CommonErrors
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -726,6 +772,9 @@ var AgyRpc = {
         additionalProperties: false
       }
     },
+    "usage.updated": {
+      schema: UsageResponseSchema
+    },
     "traffic.cleared": {
       schema: {
         type: "object",
@@ -802,6 +851,7 @@ function createTypedAgyRpc(client, getLocation) {
     trafficSubscribe: (input) => raw.trafficSubscribe(input, opts()),
     trafficUnsubscribe: (input) => raw.trafficUnsubscribe(input, opts()),
     trafficClear: (input = {}) => raw.trafficClear(input, opts()),
+    usageGet: (input = {}) => raw.usageGet(input, opts()),
     pendingInteractionGet: (input) => raw.pendingInteractionGet(input, opts()),
     on(name, handler) {
       return raw.events.on(name, (event) => handler(event));
@@ -1013,6 +1063,7 @@ function AgyPendingActionSlot(props) {
 }
 
 // src/ui/StatusSlots.tsx
+import { memo as _$memo } from "@opentui/solid";
 import { createTextNode as _$createTextNode2 } from "@opentui/solid";
 import { createComponent as _$createComponent2 } from "@opentui/solid";
 import { effect as _$effect2 } from "@opentui/solid";
@@ -1021,7 +1072,7 @@ import { insert as _$insert2 } from "@opentui/solid";
 import { setProp as _$setProp2 } from "@opentui/solid";
 import { createElement as _$createElement2 } from "@opentui/solid";
 import { usePlugin as usePlugin2 } from "@opencode/plugin/tui";
-import { Show as Show2, createEffect as createEffect2, createSignal as createSignal2, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
+import { For, Show as Show2, createEffect as createEffect2, createSignal as createSignal2, onCleanup as onCleanup2, onMount as onMount2 } from "solid-js";
 
 // src/ui/clipboard.ts
 import { spawnSync } from "child_process";
@@ -1046,13 +1097,123 @@ function copyToClipboard(text) {
   return false;
 }
 
+// src/ui/usage-format.ts
+function shortenUsageGroupName(name) {
+  const clean = String(name || "").replace(/\s+/g, " ").trim();
+  if (!clean)
+    return "Quota";
+  const lower = clean.toLowerCase();
+  if (lower === "gemini models")
+    return "Gemini";
+  if (lower === "claude and gpt models" || lower === "claude & gpt models")
+    return "Claude/GPT";
+  const stripped = clean.replace(/\s+models?$/i, "").trim() || clean;
+  return stripped.length > 20 ? `${stripped.slice(0, 19)}\u2026` : stripped;
+}
+function formatUsageWindow(bucket) {
+  const raw = `${bucket.window || ""} ${bucket.id || ""} ${bucket.name || ""}`.toLowerCase();
+  if (/\b(5h|5-?hour|five\s+hour)\b/.test(raw) || raw.includes("-5h"))
+    return "5h";
+  if (/\b(weekly|7d|week)\b/.test(raw) || raw.includes("-weekly"))
+    return "7d";
+  if (/\b(daily|24h|1d|day)\b/.test(raw) || raw.includes("-daily"))
+    return "1d";
+  const w = String(bucket.window || "").trim();
+  if (w)
+    return w.length > 4 ? w.slice(0, 4) : w;
+  return "--";
+}
+function formatUsageResetCountdown(resetTime, nowMs = Date.now()) {
+  if (!resetTime)
+    return "";
+  const targetMs = Date.parse(resetTime);
+  if (!Number.isFinite(targetMs))
+    return "";
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0)
+    return "now";
+  const totalMinutes = Math.max(1, Math.round(diffMs / 60000));
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor(totalMinutes % (60 * 24) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h${minutes}m` : `${hours}h`;
+  }
+  return `${minutes}m`;
+}
+function renderQuotaBar(remainingFraction, width = 10) {
+  const safeWidth = Math.max(1, Math.floor(width));
+  const clamped = Number.isFinite(remainingFraction) ? Math.max(0, Math.min(1, remainingFraction)) : 0;
+  let filled = Math.round(clamped * safeWidth);
+  if (clamped > 0 && filled === 0)
+    filled = 1;
+  if (clamped < 1 && filled === safeWidth && Math.round(clamped * 100) < 100) {
+    filled = Math.max(0, safeWidth - 1);
+  }
+  return `${"\u2588".repeat(filled)}${"\u2591".repeat(safeWidth - filled)}`;
+}
+function usageHealthLevel(remainingPercent) {
+  if (!Number.isFinite(remainingPercent) || remainingPercent <= 15)
+    return "error";
+  if (remainingPercent <= 40)
+    return "warn";
+  return "ok";
+}
+function windowSortRank(bucket) {
+  const label = formatUsageWindow(bucket);
+  if (label === "5h")
+    return 0;
+  if (label === "1d")
+    return 1;
+  if (label === "7d")
+    return 2;
+  return 3;
+}
+function orderUsageBuckets(buckets) {
+  return [...buckets].sort((a, b) => windowSortRank(a) - windowSortRank(b));
+}
+function formatUsageBucketRow(bucket, nowMs = Date.now(), barWidth = 10) {
+  const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)));
+  const windowLabel = formatUsageWindow(bucket).padEnd(2, " ");
+  const bar = renderQuotaBar(bucket.remainingFraction, barWidth);
+  const pctText = `${pct}%`.padStart(4, " ");
+  const resetText = formatUsageResetCountdown(bucket.resetTime, nowMs);
+  const health = usageHealthLevel(pct);
+  return {
+    windowLabel,
+    bar,
+    pctText,
+    resetText,
+    health
+  };
+}
+
 // src/ui/StatusSlots.tsx
 var SLOT_POLL_INTERVAL_MS = 20000;
+var USAGE_POLL_INTERVAL_MS = 120000;
+var USAGE_TICK_INTERVAL_MS = 30000;
+var USAGE_POST_TURN_DEBOUNCE_MS = 2500;
+var USAGE_POST_TURN_MIN_INTERVAL_MS = 30000;
 var [sharedStatus, setSharedStatus] = createSignal2(null);
+var [sharedUsage, setSharedUsage] = createSignal2(null);
+var [usageLoading, setUsageLoading] = createSignal2(false);
+var [usageError, setUsageError] = createSignal2(null);
+var [usageNowMs, setUsageNowMs] = createSignal2(Date.now());
 var activeSubscribers = 0;
 var pollTimer = null;
 var unsubscribeStatusEvent = null;
 var inflight = false;
+var activeUsageSubscribers = 0;
+var usagePollTimer = null;
+var usageTickTimer = null;
+var usagePostTurnTimer = null;
+var unsubscribeUsageEvent = null;
+var unsubscribeUsageTurnEvent = null;
+var usageInflight = false;
+var lastUsageFetchAt = 0;
 function getSharedGatewayStatus() {
   return sharedStatus();
 }
@@ -1114,6 +1275,104 @@ function subscribeSharedGatewayStatus(context) {
       if (unsubscribeStatusEvent) {
         unsubscribeStatusEvent();
         unsubscribeStatusEvent = null;
+      }
+    }
+  };
+}
+async function fetchSharedUsage(context, opts = {}) {
+  if (usageInflight)
+    return;
+  usageInflight = true;
+  setUsageLoading(true);
+  const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
+  try {
+    const res = await rpc.usageGet(opts.force ? {
+      force: true
+    } : {});
+    setSharedUsage(res);
+    setUsageError(null);
+    setUsageNowMs(Date.now());
+    lastUsageFetchAt = Date.now();
+  } catch (err) {
+    const msg = formatRpcError(err);
+    setUsageError(msg);
+    if (opts.notifyOnError) {
+      context.ui.toast.show({
+        title: "Antigravity usage",
+        message: msg,
+        variant: "error",
+        duration: 3000
+      });
+    }
+  } finally {
+    usageInflight = false;
+    setUsageLoading(false);
+  }
+}
+function subscribeSharedUsage(context) {
+  activeUsageSubscribers += 1;
+  const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default());
+  if (activeUsageSubscribers === 1) {
+    fetchSharedUsage(context);
+    usagePollTimer = setInterval(() => void fetchSharedUsage(context), USAGE_POLL_INTERVAL_MS);
+    usagePollTimer.unref?.();
+    usageTickTimer = setInterval(() => setUsageNowMs(Date.now()), USAGE_TICK_INTERVAL_MS);
+    usageTickTimer.unref?.();
+    unsubscribeUsageEvent = rpc.on("usage.updated", (event) => {
+      const here = context.location?.directory;
+      if (here && event.location?.directory && event.location.directory !== here)
+        return;
+      setSharedUsage(event.data);
+      setUsageError(null);
+      setUsageNowMs(Date.now());
+      lastUsageFetchAt = Date.now();
+    });
+    unsubscribeUsageTurnEvent = context.data.listen(({
+      details: event
+    }) => {
+      if (event.type !== "session.execution.succeeded")
+        return;
+      if (context.ui.model.current()?.providerID !== "agy")
+        return;
+      if (Date.now() - lastUsageFetchAt < USAGE_POST_TURN_MIN_INTERVAL_MS)
+        return;
+      if (usagePostTurnTimer)
+        clearTimeout(usagePostTurnTimer);
+      usagePostTurnTimer = setTimeout(() => {
+        usagePostTurnTimer = null;
+        fetchSharedUsage(context, {
+          force: true
+        });
+      }, USAGE_POST_TURN_DEBOUNCE_MS);
+      usagePostTurnTimer.unref?.();
+    });
+  }
+  let released = false;
+  return () => {
+    if (released)
+      return;
+    released = true;
+    activeUsageSubscribers = Math.max(0, activeUsageSubscribers - 1);
+    if (activeUsageSubscribers === 0) {
+      if (usagePollTimer) {
+        clearInterval(usagePollTimer);
+        usagePollTimer = null;
+      }
+      if (usageTickTimer) {
+        clearInterval(usageTickTimer);
+        usageTickTimer = null;
+      }
+      if (usagePostTurnTimer) {
+        clearTimeout(usagePostTurnTimer);
+        usagePostTurnTimer = null;
+      }
+      if (unsubscribeUsageEvent) {
+        unsubscribeUsageEvent();
+        unsubscribeUsageEvent = null;
+      }
+      if (unsubscribeUsageTurnEvent) {
+        unsubscribeUsageTurnEvent();
+        unsubscribeUsageTurnEvent = null;
       }
     }
   };
@@ -1208,6 +1467,7 @@ function AgySidebarSlot(props) {
   };
   onMount2(() => {
     const release = subscribeSharedGatewayStatus(context);
+    const releaseUsage = subscribeSharedUsage(context);
     const unsubBound = rpc.on("session.bound", (event) => {
       const here = context.location?.directory;
       if (here && event.location?.directory && event.location.directory !== here)
@@ -1226,6 +1486,7 @@ function AgySidebarSlot(props) {
     });
     onCleanup2(() => {
       release();
+      releaseUsage();
       unsubBound();
     });
   });
@@ -1322,9 +1583,28 @@ function AgySidebarSlot(props) {
   const copyClick = createClickHandlers(() => void copyAttachCmd());
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"));
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"));
+  const usageRefreshClick = createClickHandlers(() => void fetchSharedUsage(context, {
+    force: true,
+    notifyOnError: true
+  }));
+  const usageHealthColor = (health) => {
+    if (health === "error")
+      return context.theme.text.feedback.error.base;
+    if (health === "warn")
+      return context.theme.text.feedback.warning.base;
+    return context.theme.text.feedback.success.base;
+  };
+  const usageHeaderLabel = () => {
+    if (usageLoading())
+      return "Usage \u2026";
+    if (usageError() && sharedUsage())
+      return "Usage \u21BB (stale)";
+    return "Usage \u21BB";
+  };
   return (() => {
-    var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text");
+    var _el$3 = _$createElement2("box"), _el$4 = _$createElement2("box"), _el$5 = _$createElement2("text"), _el$12 = _$createElement2("box"), _el$13 = _$createElement2("box"), _el$14 = _$createElement2("text");
     _$insertNode2(_el$3, _el$4);
+    _$insertNode2(_el$3, _el$12);
     _$setProp2(_el$3, "flexDirection", "column");
     _$setProp2(_el$3, "paddingLeft", 1);
     _$setProp2(_el$3, "paddingRight", 1);
@@ -1354,29 +1634,29 @@ function AgySidebarSlot(props) {
         });
         return _el$6;
       }
-    }), null);
+    }), _el$12);
     _$insert2(_el$3, _$createComponent2(Show2, {
       get when() {
         return isAgyActive();
       },
       get fallback() {
         return (() => {
-          var _el$12 = _$createElement2("box"), _el$13 = _$createElement2("text");
-          _$insertNode2(_el$12, _el$13);
-          _$insertNode2(_el$13, _$createTextNode2(`/agy to attach`));
-          _$setProp2(_el$13, "selectable", false);
+          var _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
+          _$insertNode2(_el$15, _el$16);
+          _$insertNode2(_el$16, _$createTextNode2(`/agy to attach`));
+          _$setProp2(_el$16, "selectable", false);
           _$effect2((_p$) => {
-            var { onMouseDown: _v$14, onMouseUp: _v$15 } = attachClick, _v$16 = context.theme.text.faint;
-            _v$14 !== _p$.e && (_p$.e = _$setProp2(_el$12, "onMouseDown", _v$14, _p$.e));
-            _v$15 !== _p$.t && (_p$.t = _$setProp2(_el$12, "onMouseUp", _v$15, _p$.t));
-            _v$16 !== _p$.a && (_p$.a = _$setProp2(_el$13, "fg", _v$16, _p$.a));
+            var { onMouseDown: _v$17, onMouseUp: _v$18 } = attachClick, _v$19 = context.theme.text.faint;
+            _v$17 !== _p$.e && (_p$.e = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.e));
+            _v$18 !== _p$.t && (_p$.t = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.t));
+            _v$19 !== _p$.a && (_p$.a = _$setProp2(_el$16, "fg", _v$19, _p$.a));
             return _p$;
           }, {
             e: undefined,
             t: undefined,
             a: undefined
           });
-          return _el$12;
+          return _el$15;
         })();
       },
       get children() {
@@ -1385,22 +1665,22 @@ function AgySidebarSlot(props) {
             return binding()?.cascadeId;
           },
           children: (cid) => (() => {
-            var _el$15 = _$createElement2("box"), _el$16 = _$createElement2("text");
-            _$insertNode2(_el$15, _el$16);
-            _$setProp2(_el$16, "selectable", false);
-            _$insert2(_el$16, () => `session ${cid().slice(0, 8)} (click to copy)`);
+            var _el$18 = _$createElement2("box"), _el$19 = _$createElement2("text");
+            _$insertNode2(_el$18, _el$19);
+            _$setProp2(_el$19, "selectable", false);
+            _$insert2(_el$19, () => `session ${cid().slice(0, 8)} (click to copy)`);
             _$effect2((_p$) => {
-              var { onMouseDown: _v$17, onMouseUp: _v$18 } = copyClick, _v$19 = context.theme.text.muted;
-              _v$17 !== _p$.e && (_p$.e = _$setProp2(_el$15, "onMouseDown", _v$17, _p$.e));
-              _v$18 !== _p$.t && (_p$.t = _$setProp2(_el$15, "onMouseUp", _v$18, _p$.t));
-              _v$19 !== _p$.a && (_p$.a = _$setProp2(_el$16, "fg", _v$19, _p$.a));
+              var { onMouseDown: _v$20, onMouseUp: _v$21 } = copyClick, _v$22 = context.theme.text.muted;
+              _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$18, "onMouseDown", _v$20, _p$.e));
+              _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$18, "onMouseUp", _v$21, _p$.t));
+              _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$19, "fg", _v$22, _p$.a));
               return _p$;
             }, {
               e: undefined,
               t: undefined,
               a: undefined
             });
-            return _el$15;
+            return _el$18;
           })()
         }), (() => {
           var _el$9 = _$createElement2("box"), _el$0 = _$createElement2("text");
@@ -1438,17 +1718,147 @@ function AgySidebarSlot(props) {
           return _el$1;
         })()];
       }
+    }), _el$12);
+    _$insertNode2(_el$12, _el$13);
+    _$setProp2(_el$12, "flexDirection", "column");
+    _$setProp2(_el$12, "marginTop", 1);
+    _$insertNode2(_el$13, _el$14);
+    _$setProp2(_el$14, "wrapMode", "none");
+    _$setProp2(_el$14, "selectable", false);
+    _$insert2(_el$14, usageHeaderLabel);
+    _$insert2(_el$12, _$createComponent2(Show2, {
+      get when() {
+        return sharedUsage();
+      },
+      get fallback() {
+        return _$createComponent2(Show2, {
+          get when() {
+            return usageError();
+          },
+          get fallback() {
+            return (() => {
+              var _el$23 = _$createElement2("text");
+              _$setProp2(_el$23, "wrapMode", "none");
+              _$setProp2(_el$23, "selectable", false);
+              _$insert2(_el$23, () => usageLoading() ? "  fetching quota\u2026" : "  no quota data");
+              _$effect2((_$p) => _$setProp2(_el$23, "fg", context.theme.text.faint, _$p));
+              return _el$23;
+            })();
+          },
+          get children() {
+            var _el$20 = _$createElement2("box"), _el$21 = _$createElement2("text");
+            _$insertNode2(_el$20, _el$21);
+            _$insertNode2(_el$21, _$createTextNode2(`  unavailable (click to retry)`));
+            _$setProp2(_el$21, "wrapMode", "none");
+            _$setProp2(_el$21, "selectable", false);
+            _$effect2((_p$) => {
+              var { onMouseDown: _v$23, onMouseUp: _v$24 } = usageRefreshClick, _v$25 = context.theme.text.faint;
+              _v$23 !== _p$.e && (_p$.e = _$setProp2(_el$20, "onMouseDown", _v$23, _p$.e));
+              _v$24 !== _p$.t && (_p$.t = _$setProp2(_el$20, "onMouseUp", _v$24, _p$.t));
+              _v$25 !== _p$.a && (_p$.a = _$setProp2(_el$21, "fg", _v$25, _p$.a));
+              return _p$;
+            }, {
+              e: undefined,
+              t: undefined,
+              a: undefined
+            });
+            return _el$20;
+          }
+        });
+      },
+      children: (usage) => _$createComponent2(Show2, {
+        get when() {
+          return usage().groups.length > 0;
+        },
+        get fallback() {
+          return (() => {
+            var _el$24 = _$createElement2("text");
+            _$insertNode2(_el$24, _$createTextNode2(`  no quota limits reported`));
+            _$setProp2(_el$24, "wrapMode", "none");
+            _$setProp2(_el$24, "selectable", false);
+            _$effect2((_$p) => _$setProp2(_el$24, "fg", context.theme.text.faint, _$p));
+            return _el$24;
+          })();
+        },
+        get children() {
+          return _$createComponent2(For, {
+            get each() {
+              return usage().groups;
+            },
+            children: (group) => (() => {
+              var _el$26 = _$createElement2("box"), _el$27 = _$createElement2("text");
+              _$insertNode2(_el$26, _el$27);
+              _$setProp2(_el$26, "flexDirection", "column");
+              _$setProp2(_el$27, "wrapMode", "none");
+              _$setProp2(_el$27, "selectable", false);
+              _$insert2(_el$27, () => shortenUsageGroupName(group.name));
+              _$insert2(_el$26, _$createComponent2(For, {
+                get each() {
+                  return orderUsageBuckets(group.buckets);
+                },
+                children: (bucket) => {
+                  const row = () => formatUsageBucketRow(bucket, usageNowMs());
+                  return (() => {
+                    var _el$28 = _$createElement2("box"), _el$29 = _$createElement2("text"), _el$30 = _$createElement2("text");
+                    _$insertNode2(_el$28, _el$29);
+                    _$insertNode2(_el$28, _el$30);
+                    _$setProp2(_el$28, "flexDirection", "row");
+                    _$setProp2(_el$28, "gap", 1);
+                    _$setProp2(_el$29, "wrapMode", "none");
+                    _$setProp2(_el$29, "selectable", false);
+                    _$insert2(_el$29, () => `  ${row().windowLabel}`);
+                    _$setProp2(_el$30, "wrapMode", "none");
+                    _$setProp2(_el$30, "selectable", false);
+                    _$insert2(_el$30, () => `${row().bar} ${row().pctText}`);
+                    _$insert2(_el$28, _$createComponent2(Show2, {
+                      get when() {
+                        return row().resetText;
+                      },
+                      children: (reset) => (() => {
+                        var _el$31 = _$createElement2("text");
+                        _$setProp2(_el$31, "wrapMode", "none");
+                        _$setProp2(_el$31, "selectable", false);
+                        _$insert2(_el$31, reset);
+                        _$effect2((_$p) => _$setProp2(_el$31, "fg", context.theme.text.faint, _$p));
+                        return _el$31;
+                      })()
+                    }), null);
+                    _$effect2((_p$) => {
+                      var _v$26 = context.theme.text.faint, _v$27 = usageHealthColor(row().health);
+                      _v$26 !== _p$.e && (_p$.e = _$setProp2(_el$29, "fg", _v$26, _p$.e));
+                      _v$27 !== _p$.t && (_p$.t = _$setProp2(_el$30, "fg", _v$27, _p$.t));
+                      return _p$;
+                    }, {
+                      e: undefined,
+                      t: undefined
+                    });
+                    return _el$28;
+                  })();
+                }
+              }), null);
+              _$effect2((_$p) => _$setProp2(_el$27, "fg", context.theme.text.muted, _$p));
+              return _el$26;
+            })()
+          });
+        }
+      })
     }), null);
     _$effect2((_p$) => {
-      var { onMouseDown: _v$11, onMouseUp: _v$12 } = openClick, _v$13 = stateColor();
+      var { onMouseDown: _v$11, onMouseUp: _v$12 } = openClick, _v$13 = stateColor(), { onMouseDown: _v$14, onMouseUp: _v$15 } = usageRefreshClick, _v$16 = context.theme.text.muted;
       _v$11 !== _p$.e && (_p$.e = _$setProp2(_el$4, "onMouseDown", _v$11, _p$.e));
       _v$12 !== _p$.t && (_p$.t = _$setProp2(_el$4, "onMouseUp", _v$12, _p$.t));
       _v$13 !== _p$.a && (_p$.a = _$setProp2(_el$5, "fg", _v$13, _p$.a));
+      _v$14 !== _p$.o && (_p$.o = _$setProp2(_el$13, "onMouseDown", _v$14, _p$.o));
+      _v$15 !== _p$.i && (_p$.i = _$setProp2(_el$13, "onMouseUp", _v$15, _p$.i));
+      _v$16 !== _p$.n && (_p$.n = _$setProp2(_el$14, "fg", _v$16, _p$.n));
       return _p$;
     }, {
       e: undefined,
       t: undefined,
-      a: undefined
+      a: undefined,
+      o: undefined,
+      i: undefined,
+      n: undefined
     });
     return _el$3;
   })();
@@ -1493,24 +1903,24 @@ function AgyHomeFooterSlot() {
       return summaryText();
     },
     get children() {
-      var _el$17 = _$createElement2("box"), _el$18 = _$createElement2("text");
-      _$insertNode2(_el$17, _el$18);
-      _$setProp2(_el$17, "flexShrink", 0);
-      _$setProp2(_el$18, "wrapMode", "none");
-      _$setProp2(_el$18, "selectable", false);
-      _$insert2(_el$18, () => ` \xB7 ${summaryText()}`);
+      var _el$32 = _$createElement2("box"), _el$33 = _$createElement2("text");
+      _$insertNode2(_el$32, _el$33);
+      _$setProp2(_el$32, "flexShrink", 0);
+      _$setProp2(_el$33, "wrapMode", "none");
+      _$setProp2(_el$33, "selectable", false);
+      _$insert2(_el$33, () => ` \xB7 ${summaryText()}`);
       _$effect2((_p$) => {
-        var { onMouseDown: _v$20, onMouseUp: _v$21 } = openClick, _v$22 = fg();
-        _v$20 !== _p$.e && (_p$.e = _$setProp2(_el$17, "onMouseDown", _v$20, _p$.e));
-        _v$21 !== _p$.t && (_p$.t = _$setProp2(_el$17, "onMouseUp", _v$21, _p$.t));
-        _v$22 !== _p$.a && (_p$.a = _$setProp2(_el$18, "fg", _v$22, _p$.a));
+        var { onMouseDown: _v$28, onMouseUp: _v$29 } = openClick, _v$30 = fg();
+        _v$28 !== _p$.e && (_p$.e = _$setProp2(_el$32, "onMouseDown", _v$28, _p$.e));
+        _v$29 !== _p$.t && (_p$.t = _$setProp2(_el$32, "onMouseUp", _v$29, _p$.t));
+        _v$30 !== _p$.a && (_p$.a = _$setProp2(_el$33, "fg", _v$30, _p$.a));
         return _p$;
       }, {
         e: undefined,
         t: undefined,
         a: undefined
       });
-      return _el$17;
+      return _el$32;
     }
   });
 }
@@ -1521,12 +1931,12 @@ import { createComponent as _$createComponent3 } from "@opentui/solid";
 import { effect as _$effect3 } from "@opentui/solid";
 import { createTextNode as _$createTextNode3 } from "@opentui/solid";
 import { insertNode as _$insertNode3 } from "@opentui/solid";
-import { memo as _$memo } from "@opentui/solid";
+import { memo as _$memo2 } from "@opentui/solid";
 import { insert as _$insert3 } from "@opentui/solid";
 import { setProp as _$setProp3 } from "@opentui/solid";
 import { createElement as _$createElement3 } from "@opentui/solid";
 import { usePlugin as usePlugin3 } from "@opencode/plugin/tui";
-import { For, Show as Show3, createEffect as createEffect3, createMemo as createMemo2, createSignal as createSignal3, onCleanup as onCleanup3, onMount as onMount3 } from "solid-js";
+import { For as For2, Show as Show3, createEffect as createEffect3, createMemo as createMemo2, createSignal as createSignal3, onCleanup as onCleanup3, onMount as onMount3 } from "solid-js";
 var SUBSCRIBE_HEARTBEAT_MS = 25000;
 var MAX_CLIENT_ENTRIES = 300;
 var WIDE_PANEL_BREAKPOINT = 100;
@@ -1551,16 +1961,16 @@ function formatBytes(bytes) {
 function directionBadge(entry) {
   if (entry.layer === "acp") {
     if (entry.direction === "out")
-      return "\u2192 acp";
+      return "aisdk \u2192 acp";
     if (entry.direction === "in")
-      return "\u2190 acp";
-    return "\u2022 acp";
+      return "aisdk \u2190 acp";
+    return "aisdk \u2022 acp";
   }
   if (entry.direction === "in")
-    return "\u2190 oc ";
+    return "oc \u2192 aisdk ";
   if (entry.direction === "out")
-    return "\u2192 oc ";
-  return "\u2022 sdk";
+    return "oc \u2190 aisdk ";
+  return "oc \u2022 aisdk ";
 }
 function formatRawPayload(payload, pretty) {
   if (!payload)
@@ -1594,7 +2004,7 @@ function TrafficPane(props) {
   let lastAppliedPresetVersion = -1;
   let loadSeq = 0;
   const isWide = () => props.panel.width >= WIDE_PANEL_BREAKPOINT;
-  const listWidth = () => isWide() ? Math.min(54, Math.max(34, Math.floor(props.panel.width * 0.38))) : props.panel.width;
+  const listWidth = () => isWide() ? Math.min(60, Math.max(40, Math.floor(props.panel.width * 0.42))) : props.panel.width;
   const selectedEntry = createMemo2(() => {
     const list = entries();
     if (list.length === 0)
@@ -2163,7 +2573,7 @@ function TrafficPane(props) {
         _$setProp3(_el$21, "width", "100%");
         _$setProp3(_el$21, "flexGrow", 1);
         _$setProp3(_el$21, "minHeight", 0);
-        _$insert3(_el$21, _$createComponent3(For, {
+        _$insert3(_el$21, _$createComponent3(For2, {
           get each() {
             return entries();
           },
@@ -2304,7 +2714,7 @@ function TrafficPane(props) {
         _$setProp3(_el$42, "paddingRight", 1);
         _$insert3(_el$42, _$createComponent3(Show3, {
           get when() {
-            return _$memo(() => !!showHeaders())() && headerEntries().length > 0;
+            return _$memo2(() => !!showHeaders())() && headerEntries().length > 0;
           },
           get children() {
             var _el$43 = _$createElement3("box"), _el$44 = _$createElement3("text");
@@ -2312,7 +2722,7 @@ function TrafficPane(props) {
             _$setProp3(_el$43, "flexDirection", "column");
             _$setProp3(_el$43, "marginBottom", 1);
             _$insertNode3(_el$44, _$createTextNode3(`Headers:`));
-            _$insert3(_el$43, _$createComponent3(For, {
+            _$insert3(_el$43, _$createComponent3(For2, {
               get each() {
                 return headerEntries();
               },

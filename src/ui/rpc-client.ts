@@ -15,6 +15,7 @@ import {
   type RpcSlashCommand,
   type RpcTrafficEntry,
   type RpcTrafficListResponse,
+  type RpcUsageResponse,
 } from "../rpc.ts"
 
 type TuiContext = ReturnType<typeof usePlugin>
@@ -90,6 +91,7 @@ export interface TypedAgyRpcClient {
   trafficSubscribe(input: { clientId: string }): Promise<{ ok: boolean; leaseMs: number }>
   trafficUnsubscribe(input: { clientId: string }): Promise<{ ok: boolean }>
   trafficClear(input?: { sessionID?: string; cascadeId?: string }): Promise<{ cleared: number }>
+  usageGet(input?: { force?: boolean }): Promise<RpcUsageResponse>
   pendingInteractionGet(input: { sessionID: string }): Promise<RpcPendingInteractionState>
   on(
     name: "approval.pending",
@@ -122,6 +124,10 @@ export interface TypedAgyRpcClient {
   on(
     name: "traffic.entry",
     handler: (event: RpcEventEnvelope<{ entry: RpcTrafficEntry }>) => void
+  ): () => void
+  on(
+    name: "usage.updated",
+    handler: (event: RpcEventEnvelope<RpcUsageResponse>) => void
   ): () => void
   on(
     name: "traffic.cleared",
@@ -174,6 +180,8 @@ export function createTypedAgyRpc(
       raw.trafficUnsubscribe(input, opts()) as Promise<{ ok: boolean }>,
     trafficClear: (input = {}) =>
       raw.trafficClear(input, opts()) as Promise<{ cleared: number }>,
+    usageGet: (input = {}) =>
+      raw.usageGet(input, opts()) as Promise<RpcUsageResponse>,
     pendingInteractionGet: (input) =>
       raw.pendingInteractionGet(input, opts()) as Promise<RpcPendingInteractionState>,
     on(name: any, handler: any) {

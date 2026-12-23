@@ -386,6 +386,235 @@ export function parseAgyModelsOutput(stdout) {
 }
 
 /**
+ * Infers a normalized quota window tag ("5h", "weekly", "daily", etc.) from
+ * an official `agy usage` bucket record.
+ *
+ * @param {string} windowVal
+ * @param {string} id
+ * @param {string} name
+ */
+function inferUsageWindow(windowVal, id, name) {
+  const raw = String(windowVal || "").trim().toLowerCase();
+  if (raw) return raw;
+  const combined = `${id || ""} ${name || ""}`.toLowerCase();
+  if (/\b(5h|5-?hour|five\s+hour)\b/.test(combined)) return "5h";
+  if (/\b(weekly|7d|week)\b/.test(combined)) return "weekly";
+  if (/\b(daily|24h|1d|day)\b/.test(combined)) return "daily";
+  return "";
+}
+
+/**
+ * Strips ANSI escape sequences and spinner carriage-return frames from CLI stdout.
+ *
+ * @param {string} raw
+ */
+function stripCliSpinnerAndAnsi(raw) {
+  return String(raw || "")
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    .replace(/\r[^\n]*/g, (seg) => seg.split("\r").pop() || "");
+}
+
+/**
+ * Extracts and parses the JSON object from `agy usage --json` stdout, tolerating
+ * any leading spinner/log lines.
+ *
+ * @param {string} clean
+ */
+function extractJsonObject(clean) {
+  const trimmed = clean.trim();
+  if (!trimmed) return null;
+  try {
+    const direct = JSON.parse(trimmed);
+    if (direct && typeof direct === "object") return direct;
+  } catch {
+    // Fall through to line / brace scan
+  }
+  const lines = trimmed.split("\n").reverse();
+  for (const line of lines) {
+    const s = line.trim();
+    if (!s.startsWith("{") || !s.endsWith("}")) continue;
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      // continue
+    }
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes a single quota bucket into a stable DTO.
+ *
+ * @param {Record<string, any>} raw
+ * @param {number} idx
+ */
+function normalizeUsageBucket(raw, idx) {
+  const id = String(raw?.id || `bucket-${idx}`).trim();
+  const name = String(raw?.name || id).trim();
+  const rawFrac =
+    typeof raw?.remaining_fraction === "number"
+      ? raw.remaining_fraction
+      : typeof raw?.remainingFraction === "number"
+        ? raw.remainingFraction
+        : Number.NaN;
+  const clampedFrac = Number.isFinite(rawFrac) ? Math.max(0, Math.min(1, rawFrac)) : 0;
+  const remainingPercent = Math.round(clampedFrac * 100);
+  const windowTag = inferUsageWindow(raw?.window, id, name);
+  const resetTime = String(raw?.reset_time || raw?.resetTime || "").trim();
+  const description = String(raw?.description || "").trim();
+
+  return {
+    id,
+    name,
+    ...(windowTag ? { window: windowTag } : {}),
+    remainingFraction: clampedFrac,
+    remainingPercent,
+    ...(resetTime ? { resetTime } : {}),
+    ...(description ? { description } : {}),
+  };
+}
+
+/**
+ * Parses tab-separated fallback lines from `agy usage --json` `.response` or plain text output.
+ *
+ * @param {string} text
+ */
+function parseUsageTsvFallback(text) {
+  const byGroup = new Map();
+  let seq = 0;
+  for (const rawLine of String(text || "").split("\n")) {
+    const line = rawLine.trim();
+    if (!line || /^quota:?$/i.test(line) || /^fetching\b/i.test(line)) continue;
+    let parts = line.includes("\t")
+      ? line.split("\t").map((p) => p.trim())
+      : line.split(/\s{2,}/).map((p) => p.trim());
+    parts = parts.filter((p, i) => p.length > 0 || i < 3);
+    if (parts.length < 3) continue;
+    const groupName = parts[0];
+    const bucketName = parts[1];
+    const pctMatch = String(parts[2] || "").match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!groupName || !bucketName || !pctMatch) continue;
+    const pct = Math.max(0, Math.min(100, Number(pctMatch[1])));
+    const fraction = pct / 100;
+    const resetRaw = (parts[3] || "").trim();
+    const resetTime = resetRaw && Number.isFinite(Date.parse(resetRaw)) ? resetRaw : "";
+    const win = inferUsageWindow("", "", bucketName);
+    const slug = `${groupName}-${win || seq}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    seq += 1;
+
+    let group = byGroup.get(groupName);
+    if (!group) {
+      group = { name: groupName, buckets: [] };
+      byGroup.set(groupName, group);
+    }
+    group.buckets.push({
+      id: slug || `bucket-${seq}`,
+      name: bucketName,
+      ...(win ? { window: win } : {}),
+      remainingFraction: fraction,
+      remainingPercent: Math.round(pct),
+      ...(resetTime ? { resetTime } : {}),
+    });
+  }
+  return [...byGroup.values()];
+}
+
+/**
+ * Parses stdout of official `agy usage --json` (or plain `agy usage` fallback)
+ * into a normalized account quota usage payload.
+ *
+ * @param {string} stdout
+ * @param {Date} [now]
+ */
+export function parseAgyUsageOutput(stdout, now = new Date()) {
+  const clean = stripCliSpinnerAndAnsi(stdout);
+  const fetchedAt = now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : new Date().toISOString();
+  const parsed = extractJsonObject(clean);
+
+  if (parsed) {
+    const data =
+      parsed?.command?.data && typeof parsed.command.data === "object"
+        ? parsed.command.data
+        : parsed?.data && typeof parsed.data === "object"
+          ? parsed.data
+          : parsed;
+
+    const description = typeof data?.description === "string" && data.description.trim() ? data.description.trim() : "";
+    const rawGroups = Array.isArray(data?.groups) ? data.groups : [];
+    const groups = rawGroups
+      .filter((g) => g && typeof g === "object" && Array.isArray(g.buckets))
+      .map((g, gIdx) => {
+        const name = String(g.name || `Group ${gIdx + 1}`).trim();
+        const gDesc = typeof g.description === "string" && g.description.trim() ? g.description.trim() : "";
+        const buckets = g.buckets
+          .filter((b) => b && typeof b === "object")
+          .map((b, bIdx) => normalizeUsageBucket(b, bIdx));
+        return {
+          name,
+          ...(gDesc ? { description: gDesc } : {}),
+          buckets,
+        };
+      })
+      .filter((g) => g.buckets.length > 0);
+
+    if (groups.length > 0) {
+      return {
+        groups,
+        ...(description ? { description } : {}),
+        fetchedAt,
+      };
+    }
+
+    if (typeof parsed.response === "string" && parsed.response.trim()) {
+      const tsvGroups = parseUsageTsvFallback(parsed.response);
+      if (tsvGroups.length > 0) {
+        return {
+          groups: tsvGroups,
+          ...(description ? { description } : {}),
+          fetchedAt,
+        };
+      }
+    }
+
+    if (parsed.status && String(parsed.status).toUpperCase() !== "SUCCESS") {
+      const errMsg = String(parsed.error || parsed.message || parsed.response || `agy usage returned ${parsed.status}`).trim();
+      throw new GatewayError(errMsg, {
+        code: /auth|login|sign\s*in|unauthenticated/i.test(errMsg) ? "auth_required" : "rpc_error",
+      });
+    }
+
+    return {
+      groups: [],
+      ...(description ? { description } : {}),
+      fetchedAt,
+    };
+  }
+
+  const fallbackGroups = parseUsageTsvFallback(clean);
+  if (fallbackGroups.length > 0) {
+    return {
+      groups: fallbackGroups,
+      fetchedAt,
+    };
+  }
+
+  throw new GatewayError("Unable to parse `agy usage --json` output", {
+    code: "rpc_error",
+  });
+}
+
+/**
  * Resolves a user model query against canonical model IDs.
  * Rejects placeholder enum strings (e.g. `MODEL_PLACEHOLDER_M*`).
  *

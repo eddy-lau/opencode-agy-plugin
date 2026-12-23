@@ -41,15 +41,15 @@ function formatBytes(bytes: number): string {
   return `${bytes}B`
 }
 
-function directionBadge(entry: RpcTrafficEntry): string {
+export function directionBadge(entry: Pick<RpcTrafficEntry, "layer" | "direction">): string {
   if (entry.layer === "acp") {
-    if (entry.direction === "out") return "→ acp"
-    if (entry.direction === "in") return "← acp"
-    return "• acp"
+    if (entry.direction === "out") return "aisdk → acp"
+    if (entry.direction === "in") return "aisdk ← acp"
+    return "aisdk • acp"
   }
-  if (entry.direction === "in") return "← oc "
-  if (entry.direction === "out") return "→ oc "
-  return "• sdk"
+  if (entry.direction === "in") return "oc → aisdk "
+  if (entry.direction === "out") return "oc ← aisdk "
+  return "oc • aisdk "
 }
 
 function formatRawPayload(payload: string, pretty: boolean): string {
@@ -89,7 +89,7 @@ export function TrafficPane(props: TrafficPaneProps) {
 
   const isWide = () => props.panel.width >= WIDE_PANEL_BREAKPOINT
   const listWidth = () =>
-    isWide() ? Math.min(54, Math.max(34, Math.floor(props.panel.width * 0.38))) : props.panel.width
+    isWide() ? Math.min(60, Math.max(40, Math.floor(props.panel.width * 0.42))) : props.panel.width
 
   const selectedEntry = createMemo<RpcTrafficEntry | undefined>(() => {
     const list = entries()

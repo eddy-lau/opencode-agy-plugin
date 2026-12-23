@@ -8,6 +8,7 @@ import {
   normalizeModelsPayload,
   normalizeSlashCommands,
   parseAgyModelsOutput,
+  parseAgyUsageOutput,
   resolveCanonicalModel,
 } from "./normalize.js";
 import { canonicalizePath, redactText, resolveAgyBin, sanitizeAcpChildEnv, toWorkspaceUri } from "./url.js";
@@ -65,6 +66,9 @@ export function createAcpClient(options = {}) {
   const inFlightStops = new Map();
 
   let modelsFetchedFromCli = false;
+  let cachedUsage = null;
+  let cachedUsageAt = 0;
+  let inFlightUsage = null;
   let settingsReloadPending = false;
   let settingsReloadInFlight = null;
 
@@ -472,6 +476,45 @@ export function createAcpClient(options = {}) {
   async function resolveModel(query, opts = {}) {
     const { models } = await getModels({ force: opts.force });
     return resolveCanonicalModel(query, models);
+  }
+
+  async function getUsage(opts = {}) {
+    const force = Boolean(opts.force);
+    const cacheTtlMs =
+      typeof opts.cacheTtlMs === "number" && Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0
+        ? opts.cacheTtlMs
+        : 60_000;
+
+    if (!force && cachedUsage && Date.now() - cachedUsageAt < cacheTtlMs) {
+      return { ...cachedUsage, cached: true };
+    }
+
+    if (inFlightUsage && !force) {
+      return inFlightUsage;
+    }
+
+    const job = (async () => {
+      try {
+        const { stdout } = await execFileFn(agyBin, ["usage", "--json"], { timeout: 15_000 });
+        const parsed = parseAgyUsageOutput(stdout);
+        cachedUsage = parsed;
+        cachedUsageAt = Date.now();
+        return { ...parsed, cached: false };
+      } catch (err) {
+        if (err instanceof GatewayError) throw err;
+        const msg = redactText(err?.stderr || err?.message || String(err));
+        const isAuth = /auth|login|sign\s*in|unauthenticated|credential/i.test(msg);
+        throw new GatewayError(`Failed to fetch usage via \`${agyBin} usage --json\`: ${msg}`, {
+          code: isAuth ? "auth_required" : "unreachable",
+          cause: err,
+        });
+      } finally {
+        if (inFlightUsage === job) inFlightUsage = null;
+      }
+    })();
+
+    inFlightUsage = job;
+    return job;
   }
 
   async function getModes() {
@@ -897,6 +940,7 @@ export function createAcpClient(options = {}) {
     getCachedSnapshot,
     getModels,
     resolveModel,
+    getUsage,
     getModes,
     setMode,
     setModel,

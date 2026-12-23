@@ -1,18 +1,46 @@
 import { usePlugin } from "@opencode/plugin/tui"
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
-import { formatRpcError, type RpcGatewayStatus, type RpcSessionBindingState } from "../rpc.ts"
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
+import {
+  formatRpcError,
+  type RpcGatewayStatus,
+  type RpcSessionBindingState,
+  type RpcUsageResponse,
+} from "../rpc.ts"
 import { copyToClipboard } from "./clipboard.ts"
 import { createClickHandlers } from "./mouse.ts"
 import { createTypedAgyRpc } from "./rpc-client.ts"
+import {
+  formatUsageBucketRow,
+  orderUsageBuckets,
+  shortenUsageGroupName,
+  type UsageHealthLevel,
+} from "./usage-format.ts"
 
 const SLOT_POLL_INTERVAL_MS = 20_000
+const USAGE_POLL_INTERVAL_MS = 120_000
+const USAGE_TICK_INTERVAL_MS = 30_000
+const USAGE_POST_TURN_DEBOUNCE_MS = 2_500
+const USAGE_POST_TURN_MIN_INTERVAL_MS = 30_000
 
 const [sharedStatus, setSharedStatus] = createSignal<RpcGatewayStatus | null>(null)
+const [sharedUsage, setSharedUsage] = createSignal<RpcUsageResponse | null>(null)
+const [usageLoading, setUsageLoading] = createSignal(false)
+const [usageError, setUsageError] = createSignal<string | null>(null)
+const [usageNowMs, setUsageNowMs] = createSignal(Date.now())
 
 let activeSubscribers = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeStatusEvent: (() => void) | null = null
 let inflight = false
+
+let activeUsageSubscribers = 0
+let usagePollTimer: ReturnType<typeof setInterval> | null = null
+let usageTickTimer: ReturnType<typeof setInterval> | null = null
+let usagePostTurnTimer: ReturnType<typeof setTimeout> | null = null
+let unsubscribeUsageEvent: (() => void) | null = null
+let unsubscribeUsageTurnEvent: (() => void) | null = null
+let usageInflight = false
+let lastUsageFetchAt = 0
 
 export function getSharedGatewayStatus(): RpcGatewayStatus | null {
   return sharedStatus()
@@ -83,6 +111,104 @@ export function subscribeSharedGatewayStatus(context: ReturnType<typeof usePlugi
       if (unsubscribeStatusEvent) {
         unsubscribeStatusEvent()
         unsubscribeStatusEvent = null
+      }
+    }
+  }
+}
+
+async function fetchSharedUsage(
+  context: ReturnType<typeof usePlugin>,
+  opts: { force?: boolean; notifyOnError?: boolean } = {},
+) {
+  if (usageInflight) return
+  usageInflight = true
+  setUsageLoading(true)
+  const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default())
+  try {
+    const res = await rpc.usageGet(opts.force ? { force: true } : {})
+    setSharedUsage(res)
+    setUsageError(null)
+    setUsageNowMs(Date.now())
+    lastUsageFetchAt = Date.now()
+  } catch (err) {
+    const msg = formatRpcError(err)
+    setUsageError(msg)
+    if (opts.notifyOnError) {
+      context.ui.toast.show({
+        title: "Antigravity usage",
+        message: msg,
+        variant: "error",
+        duration: 3000,
+      })
+    }
+  } finally {
+    usageInflight = false
+    setUsageLoading(false)
+  }
+}
+
+/**
+ * Single ref-counted account quota watcher shared across sidebar renders.
+ * Polls `agy usage --json` via `usageGet` RPC on a gentle cadence and after `agy/*` turns finish.
+ */
+export function subscribeSharedUsage(context: ReturnType<typeof usePlugin>): () => void {
+  activeUsageSubscribers += 1
+  const rpc = createTypedAgyRpc(context.client, () => context.location ?? context.data.location.default())
+
+  if (activeUsageSubscribers === 1) {
+    void fetchSharedUsage(context)
+    usagePollTimer = setInterval(() => void fetchSharedUsage(context), USAGE_POLL_INTERVAL_MS)
+    usagePollTimer.unref?.()
+    usageTickTimer = setInterval(() => setUsageNowMs(Date.now()), USAGE_TICK_INTERVAL_MS)
+    usageTickTimer.unref?.()
+
+    unsubscribeUsageEvent = rpc.on("usage.updated", (event) => {
+      const here = context.location?.directory
+      if (here && event.location?.directory && event.location.directory !== here) return
+      setSharedUsage(event.data)
+      setUsageError(null)
+      setUsageNowMs(Date.now())
+      lastUsageFetchAt = Date.now()
+    })
+
+    unsubscribeUsageTurnEvent = context.data.listen(({ details: event }) => {
+      if (event.type !== "session.execution.succeeded") return
+      if (context.ui.model.current()?.providerID !== "agy") return
+      if (Date.now() - lastUsageFetchAt < USAGE_POST_TURN_MIN_INTERVAL_MS) return
+      if (usagePostTurnTimer) clearTimeout(usagePostTurnTimer)
+      usagePostTurnTimer = setTimeout(() => {
+        usagePostTurnTimer = null
+        void fetchSharedUsage(context, { force: true })
+      }, USAGE_POST_TURN_DEBOUNCE_MS)
+      usagePostTurnTimer.unref?.()
+    })
+  }
+
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    activeUsageSubscribers = Math.max(0, activeUsageSubscribers - 1)
+    if (activeUsageSubscribers === 0) {
+      if (usagePollTimer) {
+        clearInterval(usagePollTimer)
+        usagePollTimer = null
+      }
+      if (usageTickTimer) {
+        clearInterval(usageTickTimer)
+        usageTickTimer = null
+      }
+      if (usagePostTurnTimer) {
+        clearTimeout(usagePostTurnTimer)
+        usagePostTurnTimer = null
+      }
+      if (unsubscribeUsageEvent) {
+        unsubscribeUsageEvent()
+        unsubscribeUsageEvent = null
+      }
+      if (unsubscribeUsageTurnEvent) {
+        unsubscribeUsageTurnEvent()
+        unsubscribeUsageTurnEvent = null
       }
     }
   }
@@ -171,6 +297,7 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
 
   onMount(() => {
     const release = subscribeSharedGatewayStatus(context)
+    const releaseUsage = subscribeSharedUsage(context)
     const unsubBound = rpc.on("session.bound", (event) => {
       const here = context.location?.directory
       if (here && event.location?.directory && event.location.directory !== here) return
@@ -185,6 +312,7 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
     })
     onCleanup(() => {
       release()
+      releaseUsage()
       unsubBound()
     })
   })
@@ -280,6 +408,21 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
   const copyClick = createClickHandlers(() => void copyAttachCmd())
   const modeClick = createClickHandlers(() => context.keymap.dispatch("agy.mode"))
   const trafficClick = createClickHandlers(() => context.keymap.dispatch("agy.traffic"))
+  const usageRefreshClick = createClickHandlers(
+    () => void fetchSharedUsage(context, { force: true, notifyOnError: true }),
+  )
+
+  const usageHealthColor = (health: UsageHealthLevel) => {
+    if (health === "error") return context.theme.text.feedback.error.base
+    if (health === "warn") return context.theme.text.feedback.warning.base
+    return context.theme.text.feedback.success.base
+  }
+
+  const usageHeaderLabel = () => {
+    if (usageLoading()) return "Usage …"
+    if (usageError() && sharedUsage()) return "Usage ↻ (stale)"
+    return "Usage ↻"
+  }
 
   return (
     <box flexDirection="column" paddingLeft={1} paddingRight={1} marginTop={1}>
@@ -322,6 +465,75 @@ export function AgySidebarSlot(props: { sessionID?: string; onRestorePermissions
           <text fg={context.theme.text.faint} selectable={false}>open /agy-traffic</text>
         </box>
       </Show>
+      <box flexDirection="column" marginTop={1}>
+        <box onMouseDown={usageRefreshClick.onMouseDown} onMouseUp={usageRefreshClick.onMouseUp}>
+          <text fg={context.theme.text.muted} wrapMode="none" selectable={false}>
+            {usageHeaderLabel()}
+          </text>
+        </box>
+        <Show
+          when={sharedUsage()}
+          fallback={
+            <Show
+              when={usageError()}
+              fallback={
+                <text fg={context.theme.text.faint} wrapMode="none" selectable={false}>
+                  {usageLoading() ? "  fetching quota…" : "  no quota data"}
+                </text>
+              }
+            >
+              <box onMouseDown={usageRefreshClick.onMouseDown} onMouseUp={usageRefreshClick.onMouseUp}>
+                <text fg={context.theme.text.faint} wrapMode="none" selectable={false}>
+                  {"  unavailable (click to retry)"}
+                </text>
+              </box>
+            </Show>
+          }
+        >
+          {(usage) => (
+            <Show
+              when={usage().groups.length > 0}
+              fallback={
+                <text fg={context.theme.text.faint} wrapMode="none" selectable={false}>
+                  {"  no quota limits reported"}
+                </text>
+              }
+            >
+              <For each={usage().groups}>
+                {(group) => (
+                  <box flexDirection="column">
+                    <text fg={context.theme.text.muted} wrapMode="none" selectable={false}>
+                      {shortenUsageGroupName(group.name)}
+                    </text>
+                    <For each={orderUsageBuckets(group.buckets)}>
+                      {(bucket) => {
+                        const row = () => formatUsageBucketRow(bucket, usageNowMs())
+                        return (
+                          <box flexDirection="row" gap={1}>
+                            <text fg={context.theme.text.faint} wrapMode="none" selectable={false}>
+                              {`  ${row().windowLabel}`}
+                            </text>
+                            <text fg={usageHealthColor(row().health)} wrapMode="none" selectable={false}>
+                              {`${row().bar} ${row().pctText}`}
+                            </text>
+                            <Show when={row().resetText}>
+                              {(reset) => (
+                                <text fg={context.theme.text.faint} wrapMode="none" selectable={false}>
+                                  {reset()}
+                                </text>
+                              )}
+                            </Show>
+                          </box>
+                        )
+                      }}
+                    </For>
+                  </box>
+                )}
+              </For>
+            </Show>
+          )}
+        </Show>
+      </box>
     </box>
   )
 }

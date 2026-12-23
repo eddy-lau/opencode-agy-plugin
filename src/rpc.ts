@@ -109,6 +109,29 @@ export interface RpcModelsResponse {
   desktopActiveModelName?: string
 }
 
+export interface RpcUsageBucket {
+  id: string
+  name: string
+  window?: string
+  remainingFraction: number
+  remainingPercent: number
+  resetTime?: string
+  description?: string
+}
+
+export interface RpcUsageGroup {
+  name: string
+  description?: string
+  buckets: RpcUsageBucket[]
+}
+
+export interface RpcUsageResponse {
+  groups: RpcUsageGroup[]
+  description?: string
+  fetchedAt: string
+  cached?: boolean
+}
+
 export interface RpcSlashCommand {
   name: string
   title: string
@@ -413,6 +436,44 @@ const TrafficEntrySchema = {
     payload: { type: "string" },
   },
   required: ["seq", "timestamp", "layer", "direction", "kind", "target", "summary", "isNoise", "bytes", "payload"],
+  additionalProperties: false,
+} as const
+
+const UsageBucketSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    window: { type: "string" },
+    remainingFraction: { type: "number" },
+    remainingPercent: { type: "number" },
+    resetTime: { type: "string" },
+    description: { type: "string" },
+  },
+  required: ["id", "name", "remainingFraction", "remainingPercent"],
+  additionalProperties: false,
+} as const
+
+const UsageGroupSchema = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    description: { type: "string" },
+    buckets: { type: "array", items: UsageBucketSchema },
+  },
+  required: ["name", "buckets"],
+  additionalProperties: false,
+} as const
+
+const UsageResponseSchema = {
+  type: "object",
+  properties: {
+    groups: { type: "array", items: UsageGroupSchema },
+    description: { type: "string" },
+    fetchedAt: { type: "string" },
+    cached: { type: "boolean" },
+  },
+  required: ["groups", "fetchedAt"],
   additionalProperties: false,
 } as const
 
@@ -848,6 +909,17 @@ export const AgyRpc = {
       },
       errors: CommonErrors,
     },
+    usageGet: {
+      input: {
+        type: "object",
+        properties: {
+          force: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      output: UsageResponseSchema,
+      errors: CommonErrors,
+    },
     pendingInteractionGet: {
       input: {
         type: "object",
@@ -939,6 +1011,9 @@ export const AgyRpc = {
         required: ["entry"],
         additionalProperties: false,
       },
+    },
+    "usage.updated": {
+      schema: UsageResponseSchema,
     },
     "traffic.cleared": {
       schema: {

@@ -6,6 +6,7 @@ import {
   filterAndSortSessions,
   sanitizeInteractionForRpc,
   sanitizeStatusForRpc,
+  sanitizeUsageForRpc,
 } from "./gateway.ts"
 import {
   handleAgyInteraction,
@@ -1331,6 +1332,23 @@ export default Plugin.define({
           if (boundCascadeId) eventPayload.cascadeId = boundCascadeId
           void registration?.events.emit("traffic.cleared", eventPayload).catch(() => {})
           return { cleared }
+        },
+
+        async usageGet(input, rpcCtx) {
+          const req = (input || {}) as { force?: boolean }
+          try {
+            const usage = await client.getUsage({ force: Boolean(req.force) })
+            const out = sanitizeUsageForRpc(usage)
+            if (!out.cached) {
+              void registration?.events
+                .emit("usage.updated", out as unknown as Record<string, unknown>)
+                .catch(() => {})
+            }
+            return out
+          } catch (err) {
+            const mapped = mapGatewayError(err)
+            return rpcCtx.error(mapped.type, mapped.message, mapped.data)
+          }
         },
 
         async pendingInteractionGet(input) {

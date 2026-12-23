@@ -8,12 +8,14 @@ import {
   type GatewayStatus,
   type PendingInteraction,
   type SessionSummary,
+  type UsagePayload,
 } from "./acp/index.js"
 import { derivePersistRule } from "./permissions.ts"
 import type {
   RpcGatewayStatus,
   RpcPendingInteraction,
   RpcSessionSummary,
+  RpcUsageResponse,
 } from "./rpc.ts"
 import type { TrafficStore } from "./traffic.ts"
 
@@ -43,6 +45,31 @@ export function sanitizeStatusForRpc(st: GatewayStatus): RpcGatewayStatus {
     },
     skipPermissions: Boolean(st.skipPermissions),
     unifiedCursorCascadeId: st.unifiedCursorCascadeId ?? undefined,
+  })
+}
+
+export function sanitizeUsageForRpc(usage: UsagePayload): RpcUsageResponse {
+  return compactOptional({
+    groups: (usage.groups || []).map((g) =>
+      compactOptional({
+        name: String(g.name || ""),
+        description: g.description ? String(g.description) : undefined,
+        buckets: (g.buckets || []).map((b) =>
+          compactOptional({
+            id: String(b.id || ""),
+            name: String(b.name || ""),
+            window: b.window ? String(b.window) : undefined,
+            remainingFraction: Number(b.remainingFraction ?? 0),
+            remainingPercent: Number(b.remainingPercent ?? 0),
+            resetTime: b.resetTime ? String(b.resetTime) : undefined,
+            description: b.description ? String(b.description) : undefined,
+          }),
+        ),
+      }),
+    ),
+    description: usage.description ? String(usage.description) : undefined,
+    fetchedAt: String(usage.fetchedAt || new Date().toISOString()),
+    cached: typeof usage.cached === "boolean" ? usage.cached : undefined,
   })
 }
 
