@@ -1350,6 +1350,118 @@ describe("official agy acp client & push watcher", () => {
     await client.close();
   });
 
+  test("elicitation/create collapses paired _other write-in fields and supports multi-select items.anyOf arrays", async () => {
+    const clientReplies = [];
+    let resolveTurn = null;
+    const harness = createMockAcpHarness({
+      "session/new": () => ({
+        sessionId: "sess-elicit-askq",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/prompt": (_params, { push }) =>
+        new Promise((resolve) => {
+          resolveTurn = () => resolve({ stopReason: "end_turn" });
+          push({
+            jsonrpc: "2.0",
+            id: "elicit-askq-1",
+            method: "elicitation/create",
+            params: {
+              sessionId: "sess-elicit-askq",
+              mode: "form",
+              message: "The agent has 2 questions.",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Pick one letter?",
+                    oneOf: [
+                      { const: "1", title: "Alpha" },
+                      { const: "2", title: "Beta" },
+                    ],
+                  },
+                  q1_other: {
+                    type: "string",
+                    title: "Other",
+                    description: "Optional free-form answer to: Pick one letter?",
+                  },
+                  q2: {
+                    type: "array",
+                    title: "Pick colors?",
+                    items: {
+                      anyOf: [
+                        { const: "1", title: "Red" },
+                        { const: "2", title: "Blue" },
+                      ],
+                    },
+                  },
+                  q2_other: {
+                    type: "string",
+                    title: "Other",
+                    description: "Optional free-form answer to: Pick colors?",
+                  },
+                },
+              },
+            },
+          });
+        }),
+      onClientResponse(msg) {
+        clientReplies.push(msg);
+        if (msg.id === "elicit-askq-1" && resolveTurn) resolveTurn();
+      },
+    });
+
+    const client = createAcpClient({ agyBin: "/usr/local/bin/agy", spawnFn: harness.spawnFn });
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "ask me" });
+    await new Promise((r) => setTimeout(r, 25));
+
+    const snap = client.getCachedSnapshot(created.cascadeId);
+    const pi = snap.pendingInteraction;
+    // Redundant q1_other & q2_other tabs must be collapsed into q1 and q2 (2 questions, not 4)
+    expect(pi?.questions).toHaveLength(2);
+    expect(pi?.questions[0]).toMatchObject({
+      question: "Pick one letter?",
+      isMultiSelect: false,
+      hasWriteIn: true,
+    });
+    expect(pi?.questions[0]?.options.map((o) => o.text)).toEqual(["Alpha", "Beta"]);
+    expect(pi?.questions[1]).toMatchObject({
+      question: "Pick colors?",
+      isMultiSelect: true,
+      hasWriteIn: true,
+    });
+    expect(pi?.questions[1]?.options.map((o) => o.text)).toEqual(["Red", "Blue"]);
+    expect(pi?.elicitationFieldSpecs?.map((s) => s.writeInFieldName)).toEqual(["q1_other", "q2_other"]);
+
+    // Submit custom write-in on Q1 (routes to q1_other, NOT q1) + multi-select & write-in on Q2
+    await client.submitInteraction({
+      cascadeId: created.cascadeId,
+      interaction: pi,
+      questionResponses: [
+        { selectedOptionIds: [], writeInResponse: "Gamma", skipped: false },
+        { selectedOptionIds: ["1", "2"], writeInResponse: "Green", skipped: false },
+      ],
+    });
+    await created.turnPromise;
+
+    expect(clientReplies).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "elicit-askq-1",
+        result: {
+          action: "accept",
+          content: {
+            q1_other: "Gamma",
+            q2: ["1", "2"],
+            q2_other: "Green",
+          },
+        },
+      },
+    ]);
+    await client.close();
+  });
+
   test("available_commands_update fires onCommandsChanged only when catalog changes", async () => {
     const received = [];
     const harness = createMockAcpHarness({

@@ -131,6 +131,8 @@ export interface InteractionQuestion {
 export interface ElicitationFieldSpec {
   name: string;
   type: string;
+  itemType?: string;
+  writeInFieldName?: string;
   enumValues?: unknown[];
   oneOfValues?: unknown[];
 }

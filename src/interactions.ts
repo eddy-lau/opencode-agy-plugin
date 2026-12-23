@@ -363,9 +363,11 @@ export async function handleAgyInteraction(input: HandleAgyInteractionInput): Pr
           ? truncateHeader(`Question ${i + 1}/${pi.questions.length}`)
           : truncateHeader(pi.title || "Question")
       const baseText = q.question?.trim() || pi.title?.trim() || pi.description?.trim() || "Choose an option"
+      const desc = pi.description?.trim() || ""
+      const isGenericCountBanner = /^the agent has \d+ questions?\.?$/i.test(desc)
       const questionText =
-        i === 0 && pi.description?.trim() && !baseText.includes(pi.description.trim())
-          ? `${baseText}\n${pi.description.trim()}`
+        i === 0 && desc && !isGenericCountBanner && !baseText.includes(desc)
+          ? `${baseText}\n${desc}`
           : baseText
 
       prompts.push({

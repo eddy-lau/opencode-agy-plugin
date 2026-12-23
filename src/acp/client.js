@@ -1010,13 +1010,49 @@ export function createAcpClient(options = {}) {
         for (let i = 0; i < fields.length; i++) {
           const resp = questionResponses[i];
           if (!resp || resp.skipped) continue;
-          const val = resp.writeInResponse || resp.selectedOptionIds?.[0] || "";
-          if (val !== "") {
-            content[fields[i]] = coerceElicitationValue(val, fieldSpecs[i]);
+          const spec = fieldSpecs[i] || {};
+          const selectedIds = Array.isArray(resp.selectedOptionIds)
+            ? resp.selectedOptionIds.map((v) => String(v ?? "").trim()).filter(Boolean)
+            : [];
+          const writeIn = typeof resp.writeInResponse === "string" ? resp.writeInResponse.trim() : "";
+
+          if (spec.type === "array") {
+            if (selectedIds.length > 0) {
+              const itemSpec = {
+                type: spec.itemType || "string",
+                enumValues: spec.enumValues,
+                oneOfValues: spec.oneOfValues,
+              };
+              content[fields[i]] = selectedIds.map((id) => coerceElicitationValue(id, itemSpec));
+            }
+            if (writeIn) {
+              if (spec.writeInFieldName) {
+                content[spec.writeInFieldName] = writeIn;
+              } else if (selectedIds.length === 0) {
+                content[fields[i]] = [writeIn];
+              }
+            }
+          } else if (spec.writeInFieldName) {
+            if (selectedIds.length > 0) {
+              content[fields[i]] = coerceElicitationValue(selectedIds[0], spec);
+            }
+            if (writeIn) {
+              content[spec.writeInFieldName] = writeIn;
+            }
+          } else {
+            const val = writeIn || selectedIds[0] || "";
+            if (val !== "") {
+              content[fields[i]] = coerceElicitationValue(val, spec);
+            }
           }
         }
       } else if (writeInResponse) {
-        content[fields[0] || "response"] = coerceElicitationValue(writeInResponse, fieldSpecs[0]);
+        const spec = fieldSpecs[0] || {};
+        if (spec.writeInFieldName) {
+          content[spec.writeInFieldName] = String(writeInResponse).trim();
+        } else {
+          content[fields[0] || "response"] = coerceElicitationValue(writeInResponse, spec);
+        }
       }
 
       transport.respondResult(

@@ -316,38 +316,109 @@ function mapAcpPermissionToInteraction(sessionId, rpcRequestId, stepIndex, param
   };
 }
 
+function extractSchemaChoiceOptions(spec) {
+  if (!spec || typeof spec !== "object") {
+    return { options: [], enumValues: [], oneOfValues: [] };
+  }
+  const oneOf = Array.isArray(spec.oneOf) ? spec.oneOf : [];
+  const anyOf = Array.isArray(spec.anyOf) ? spec.anyOf : [];
+  const taggedChoices = oneOf.length > 0 ? oneOf : anyOf;
+  const enumVals = Array.isArray(spec.enum) ? spec.enum : [];
+  const enumNames = Array.isArray(spec.enumNames) ? spec.enumNames : [];
+
+  if (taggedChoices.length > 0) {
+    const valid = taggedChoices.filter((item) => item && typeof item === "object" && item.const !== undefined);
+    if (valid.length > 0) {
+      return {
+        options: valid.map((item) => ({
+          id: String(item.const),
+          text: String(item.title || item.const),
+          isDeny: false,
+          scope: 0,
+        })),
+        enumValues: [],
+        oneOfValues: valid.map((item) => item.const),
+      };
+    }
+  }
+
+  if (enumVals.length > 0) {
+    return {
+      options: enumVals.map((val, idx) => ({
+        id: String(val),
+        text: String(enumNames[idx] || val),
+        isDeny: false,
+        scope: 0,
+      })),
+      enumValues: enumVals,
+      oneOfValues: [],
+    };
+  }
+
+  return { options: [], enumValues: [], oneOfValues: [] };
+}
+
+function findCompanionChoiceQuestionIndex(questions, fieldSpecs, fieldName, spec, requiredSet) {
+  if (requiredSet.has(fieldName)) return -1;
+  const fieldType = String(spec.type || "string").toLowerCase();
+  if (fieldType !== "string") return -1;
+  const ownChoices = extractSchemaChoiceOptions(spec);
+  if (ownChoices.options.length > 0) return -1;
+
+  // 1. Direct naming convention from `agy acp`: `<parent>_other` (or `_custom` / `_text`)
+  const suffixMatch = fieldName.match(/^(.+)_(other|custom|text)$/i);
+  if (suffixMatch) {
+    const baseName = suffixMatch[1];
+    const idx = fieldSpecs.findIndex(
+      (fs, i) => fs.name === baseName && !fs.writeInFieldName && (questions[i]?.options?.length || 0) > 0
+    );
+    if (idx !== -1) return idx;
+  }
+
+  // 2. Description convention from `agy acp`: "Optional free-form answer to: <question>"
+  const desc = String(spec.description || "").trim();
+  const descMatch = desc.match(/^optional free-form answer to:\s*(.+)$/i);
+  if (descMatch) {
+    const targetText = descMatch[1].trim().toLowerCase();
+    for (let i = questions.length - 1; i >= 0; i--) {
+      if (fieldSpecs[i]?.writeInFieldName) continue;
+      if ((questions[i]?.options?.length || 0) === 0) continue;
+      if (String(questions[i]?.question || "").trim().toLowerCase() === targetText) {
+        return i;
+      }
+    }
+  }
+
+  return -1;
+}
+
 function mapAcpElicitationToInteraction(sessionId, rpcRequestId, stepIndex, params) {
   const message = String(params?.message || "Agent requested input").trim();
   const schema = params?.requestedSchema || {};
   const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {};
+  const requiredSet = new Set(Array.isArray(schema?.required) ? schema.required.map(String) : []);
   const questions = [];
   const fieldSpecs = [];
 
   for (const [fieldName, fieldSpec] of Object.entries(props)) {
     const spec = fieldSpec && typeof fieldSpec === "object" ? fieldSpec : {};
-    const fieldType = String(spec.type || "string").toLowerCase();
-    const oneOf = Array.isArray(spec.oneOf) ? spec.oneOf : [];
-    const enumVals = Array.isArray(spec.enum) ? spec.enum : [];
-    const enumNames = Array.isArray(spec.enumNames) ? spec.enumNames : [];
+    const companionIdx = findCompanionChoiceQuestionIndex(questions, fieldSpecs, fieldName, spec, requiredSet);
+    if (companionIdx !== -1) {
+      questions[companionIdx].hasWriteIn = true;
+      fieldSpecs[companionIdx].writeInFieldName = fieldName;
+      continue;
+    }
 
-    let options = [];
-    if (oneOf.length > 0) {
-      options = oneOf
-        .filter((item) => item && typeof item === "object" && item.const !== undefined)
-        .map((item) => ({
-          id: String(item.const),
-          text: String(item.title || item.const),
-          isDeny: false,
-          scope: 0,
-        }));
-    } else if (enumVals.length > 0) {
-      options = enumVals.map((val, idx) => ({
-        id: String(val),
-        text: String(enumNames[idx] || val),
-        isDeny: false,
-        scope: 0,
-      }));
-    } else if (fieldType === "boolean") {
+    const fieldType = String(spec.type || "string").toLowerCase();
+    const isArray = fieldType === "array";
+    const itemsSpec = isArray && spec.items && typeof spec.items === "object" ? spec.items : null;
+    const itemType = itemsSpec ? String(itemsSpec.type || "string").toLowerCase() : undefined;
+    const choiceInfo = isArray ? extractSchemaChoiceOptions(itemsSpec) : extractSchemaChoiceOptions(spec);
+
+    let options = choiceInfo.options;
+    let isMultiSelect = isArray && options.length > 0;
+
+    if (!isArray && options.length === 0 && fieldType === "boolean") {
       options = [
         { id: "true", text: "Yes", isDeny: false, scope: 0 },
         { id: "false", text: "No", isDeny: false, scope: 0 },
@@ -361,7 +432,7 @@ function mapAcpElicitationToInteraction(sessionId, rpcRequestId, stepIndex, para
       fieldName,
       fieldType,
       question: String(spec.description || spec.title || fieldName),
-      isMultiSelect: false,
+      isMultiSelect,
       hasWriteIn: options.length === 0,
       ...(defaultOptionId ? { defaultOptionId } : {}),
       options,
@@ -369,8 +440,9 @@ function mapAcpElicitationToInteraction(sessionId, rpcRequestId, stepIndex, para
     fieldSpecs.push({
       name: fieldName,
       type: fieldType,
-      ...(enumVals.length > 0 ? { enumValues: enumVals } : {}),
-      ...(oneOf.length > 0 ? { oneOfValues: oneOf.map((o) => o?.const).filter((v) => v !== undefined) } : {}),
+      ...(itemType ? { itemType } : {}),
+      ...(choiceInfo.enumValues.length > 0 ? { enumValues: choiceInfo.enumValues } : {}),
+      ...(choiceInfo.oneOfValues.length > 0 ? { oneOfValues: choiceInfo.oneOfValues } : {}),
     });
   }
 

@@ -1468,7 +1468,8 @@ function summarizePending(state) {
   if (state.interaction) {
     const pi = state.interaction;
     const title = pi.title?.trim() || `${pi.type.replace(/_/g, " ")} approval`;
-    const detail = pi.target?.trim() || pi.description?.trim() || "";
+    const rawDetail = pi.target?.trim() || pi.description?.trim() || "";
+    const detail = rawDetail && rawDetail !== title ? rawDetail : "";
     const risk = [pi.riskLevel?.trim(), pi.riskReason?.trim()].filter(Boolean).join(" \xB7 ");
     return {
       headline: title,
