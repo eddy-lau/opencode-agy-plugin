@@ -1583,6 +1583,14 @@ function ArtifactPane(props) {
       duration: 2400
     });
   };
+  const hasFileViewer = () => context.keymap.commands().some((c) => c.id === "fileviewer.view");
+  const handleOpenInFileViewer = () => {
+    const doc = loaded();
+    if (!doc?.artifact.path || !hasFileViewer())
+      return;
+    props.panel.close();
+    context.keymap.dispatch("fileviewer.view", doc.artifact.path);
+  };
   context.keymap.layer(() => ({
     mode: "global",
     priority: 25,
@@ -1680,6 +1688,10 @@ function ArtifactPane(props) {
       bind: "c",
       run: () => handleCopyPath()
     }, {
+      id: "agy.artifact.fileviewer",
+      bind: "v",
+      run: () => handleOpenInFileViewer()
+    }, {
       id: "agy.artifact.refresh",
       bind: "r",
       run: () => void refreshList(selectedName())
@@ -1749,10 +1761,10 @@ function ArtifactPane(props) {
     return parts.join(" \xB7 ");
   };
   return (() => {
-    var _el$ = _$createElement("box"), _el$2 = _$createElement("box"), _el$3 = _$createElement("box"), _el$4 = _$createElement("text"), _el$5 = _$createElement("box"), _el$7 = _$createElement("text"), _el$9 = _$createElement("box"), _el$0 = _$createElement("box"), _el$1 = _$createElement("text"), _el$12 = _$createElement("text"), _el$14 = _$createElement("text"), _el$16 = _$createElement("box"), _el$17 = _$createElement("text"), _el$19 = _$createElement("text"), _el$20 = _$createElement("box"), _el$23 = _$createElement("box"), _el$26 = _$createElement("box"), _el$27 = _$createElement("text");
+    var _el$ = _$createElement("box"), _el$2 = _$createElement("box"), _el$3 = _$createElement("box"), _el$4 = _$createElement("text"), _el$5 = _$createElement("box"), _el$7 = _$createElement("text"), _el$9 = _$createElement("box"), _el$0 = _$createElement("box"), _el$1 = _$createElement("text"), _el$12 = _$createElement("text"), _el$14 = _$createElement("text"), _el$18 = _$createElement("box"), _el$19 = _$createElement("text"), _el$21 = _$createElement("text"), _el$22 = _$createElement("box"), _el$25 = _$createElement("box"), _el$28 = _$createElement("box"), _el$29 = _$createElement("text");
     _$insertNode(_el$, _el$2);
-    _$insertNode(_el$, _el$20);
-    _$insertNode(_el$, _el$26);
+    _$insertNode(_el$, _el$22);
+    _$insertNode(_el$, _el$28);
     _$setProp(_el$, "flexDirection", "column");
     _$setProp(_el$, "width", "100%");
     _$setProp(_el$, "height", "100%");
@@ -1792,7 +1804,7 @@ function ArtifactPane(props) {
     _$setProp(_el$7, "wrapMode", "none");
     _$setProp(_el$7, "onMouseDown", () => props.panel.close());
     _$insertNode(_el$9, _el$0);
-    _$insertNode(_el$9, _el$16);
+    _$insertNode(_el$9, _el$18);
     _$setProp(_el$9, "flexDirection", "row");
     _$setProp(_el$9, "justifyContent", "space-between");
     _$setProp(_el$9, "width", "100%");
@@ -1824,43 +1836,56 @@ function ArtifactPane(props) {
     _$insertNode(_el$14, _$createTextNode(`[c] path`));
     _$setProp(_el$14, "wrapMode", "none");
     _$setProp(_el$14, "onMouseDown", () => handleCopyPath());
-    _$insertNode(_el$16, _el$17);
-    _$insertNode(_el$16, _el$19);
-    _$setProp(_el$16, "flexDirection", "row");
-    _$setProp(_el$16, "gap", 1);
-    _$setProp(_el$16, "flexShrink", 0);
-    _$insertNode(_el$17, _$createTextNode(`[r]`));
-    _$setProp(_el$17, "wrapMode", "none");
-    _$setProp(_el$17, "onMouseDown", () => void refreshList(selectedName()));
+    _$insert(_el$0, _$createComponent(Show, {
+      get when() {
+        return hasFileViewer();
+      },
+      get children() {
+        var _el$16 = _$createElement("text");
+        _$insertNode(_el$16, _$createTextNode(`[v] viewer`));
+        _$setProp(_el$16, "wrapMode", "none");
+        _$setProp(_el$16, "onMouseDown", () => handleOpenInFileViewer());
+        _$effect((_$p) => _$setProp(_el$16, "fg", context.theme.text.feedback.info.base, _$p));
+        return _el$16;
+      }
+    }), null);
+    _$insertNode(_el$18, _el$19);
+    _$insertNode(_el$18, _el$21);
+    _$setProp(_el$18, "flexDirection", "row");
+    _$setProp(_el$18, "gap", 1);
+    _$setProp(_el$18, "flexShrink", 0);
+    _$insertNode(_el$19, _$createTextNode(`[r]`));
     _$setProp(_el$19, "wrapMode", "none");
-    _$setProp(_el$19, "onMouseDown", () => props.panel.toggleFullscreen());
-    _$insert(_el$19, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
-    _$insertNode(_el$20, _el$23);
-    _$setProp(_el$20, "flexDirection", "row");
-    _$setProp(_el$20, "flexGrow", 1);
-    _$setProp(_el$20, "minHeight", 0);
-    _$setProp(_el$20, "width", "100%");
-    _$insert(_el$20, _$createComponent(Show, {
+    _$setProp(_el$19, "onMouseDown", () => void refreshList(selectedName()));
+    _$setProp(_el$21, "wrapMode", "none");
+    _$setProp(_el$21, "onMouseDown", () => props.panel.toggleFullscreen());
+    _$insert(_el$21, () => props.panel.presentation === "fullscreen" ? "[f] pane" : "[f] full");
+    _$insertNode(_el$22, _el$25);
+    _$setProp(_el$22, "flexDirection", "row");
+    _$setProp(_el$22, "flexGrow", 1);
+    _$setProp(_el$22, "minHeight", 0);
+    _$setProp(_el$22, "width", "100%");
+    _$insert(_el$22, _$createComponent(Show, {
       get when() {
         return showSideList();
       },
       get children() {
-        var _el$21 = _$createElement("box"), _el$22 = _$createElement("scrollbox");
-        _$insertNode(_el$21, _el$22);
-        _$setProp(_el$21, "flexDirection", "column");
-        _$setProp(_el$21, "height", "100%");
-        _$setProp(_el$21, "flexShrink", 0);
-        _$setProp(_el$21, "border", true);
-        _$setProp(_el$21, "onMouseDown", () => {
+        var _el$23 = _$createElement("box"), _el$24 = _$createElement("scrollbox");
+        _$insertNode(_el$23, _el$24);
+        _$setProp(_el$23, "flexDirection", "column");
+        _$setProp(_el$23, "height", "100%");
+        _$setProp(_el$23, "flexShrink", 0);
+        _$setProp(_el$23, "border", true);
+        _$setProp(_el$23, "onMouseDown", () => {
           props.panel.focus();
           setSubFocus("list");
         });
         var _ref$ = listScrollRef;
-        typeof _ref$ === "function" ? _$use(_ref$, _el$22) : listScrollRef = _el$22;
-        _$setProp(_el$22, "width", "100%");
-        _$setProp(_el$22, "flexGrow", 1);
-        _$setProp(_el$22, "minHeight", 0);
-        _$insert(_el$22, _$createComponent(For, {
+        typeof _ref$ === "function" ? _$use(_ref$, _el$24) : listScrollRef = _el$24;
+        _$setProp(_el$24, "width", "100%");
+        _$setProp(_el$24, "flexGrow", 1);
+        _$setProp(_el$24, "minHeight", 0);
+        _$insert(_el$24, _$createComponent(For, {
           get each() {
             return artifacts();
           },
@@ -1868,14 +1893,14 @@ function ArtifactPane(props) {
             const isSel = () => selectedName() === item.name;
             const rowMax = () => Math.max(12, listWidth() - 4);
             return (() => {
-              var _el$28 = _$createElement("box"), _el$29 = _$createElement("text"), _el$30 = _$createElement("text");
-              _$insertNode(_el$28, _el$29);
-              _$insertNode(_el$28, _el$30);
-              _$setProp(_el$28, "flexDirection", "column");
-              _$setProp(_el$28, "width", "100%");
-              _$setProp(_el$28, "paddingLeft", 1);
-              _$setProp(_el$28, "paddingRight", 1);
-              _$setProp(_el$28, "onMouseDown", () => {
+              var _el$30 = _$createElement("box"), _el$31 = _$createElement("text"), _el$32 = _$createElement("text");
+              _$insertNode(_el$30, _el$31);
+              _$insertNode(_el$30, _el$32);
+              _$setProp(_el$30, "flexDirection", "column");
+              _$setProp(_el$30, "width", "100%");
+              _$setProp(_el$30, "paddingLeft", 1);
+              _$setProp(_el$30, "paddingRight", 1);
+              _$setProp(_el$30, "onMouseDown", () => {
                 props.panel.focus();
                 setSubFocus("list");
                 if (selectedName() !== item.name) {
@@ -1883,149 +1908,149 @@ function ArtifactPane(props) {
                   loadContent(item.name);
                 }
               });
-              _$setProp(_el$29, "wrapMode", "none");
-              _$insert(_el$29, () => truncate(`${isSel() ? "\u25B8 " : "  "}${item.name}`, rowMax()));
-              _$setProp(_el$30, "wrapMode", "none");
-              _$insert(_el$30, () => truncate(`  ${formatShortAge(item.updatedAt)} \xB7 ${formatBytes(item.sizeBytes)}${item.requestFeedback ? " \xB7 review" : ""}`, rowMax()));
+              _$setProp(_el$31, "wrapMode", "none");
+              _$insert(_el$31, () => truncate(`${isSel() ? "\u25B8 " : "  "}${item.name}`, rowMax()));
+              _$setProp(_el$32, "wrapMode", "none");
+              _$insert(_el$32, () => truncate(`  ${formatShortAge(item.updatedAt)} \xB7 ${formatBytes(item.sizeBytes)}${item.requestFeedback ? " \xB7 review" : ""}`, rowMax()));
               _$effect((_p$) => {
                 var _v$16 = isSel() ? context.theme.background.raised.high : undefined, _v$17 = isSel() ? context.theme.text.action.primary.base : item.requestFeedback ? context.theme.text.feedback.info.base : context.theme.text.base, _v$18 = context.theme.text.faint;
-                _v$16 !== _p$.e && (_p$.e = _$setProp(_el$28, "backgroundColor", _v$16, _p$.e));
-                _v$17 !== _p$.t && (_p$.t = _$setProp(_el$29, "fg", _v$17, _p$.t));
-                _v$18 !== _p$.a && (_p$.a = _$setProp(_el$30, "fg", _v$18, _p$.a));
+                _v$16 !== _p$.e && (_p$.e = _$setProp(_el$30, "backgroundColor", _v$16, _p$.e));
+                _v$17 !== _p$.t && (_p$.t = _$setProp(_el$31, "fg", _v$17, _p$.t));
+                _v$18 !== _p$.a && (_p$.a = _$setProp(_el$32, "fg", _v$18, _p$.a));
                 return _p$;
               }, {
                 e: undefined,
                 t: undefined,
                 a: undefined
               });
-              return _el$28;
+              return _el$30;
             })();
           }
         }));
         _$effect((_p$) => {
           var _v$ = listWidth(), _v$2 = props.panel.focused && subFocus() === "list" ? context.theme.text.action.primary.base : context.theme.border.base, _v$3 = context.theme.background.raised.base;
-          _v$ !== _p$.e && (_p$.e = _$setProp(_el$21, "width", _v$, _p$.e));
-          _v$2 !== _p$.t && (_p$.t = _$setProp(_el$21, "borderColor", _v$2, _p$.t));
-          _v$3 !== _p$.a && (_p$.a = _$setProp(_el$21, "backgroundColor", _v$3, _p$.a));
+          _v$ !== _p$.e && (_p$.e = _$setProp(_el$23, "width", _v$, _p$.e));
+          _v$2 !== _p$.t && (_p$.t = _$setProp(_el$23, "borderColor", _v$2, _p$.t));
+          _v$3 !== _p$.a && (_p$.a = _$setProp(_el$23, "backgroundColor", _v$3, _p$.a));
           return _p$;
         }, {
           e: undefined,
           t: undefined,
           a: undefined
         });
-        return _el$21;
+        return _el$23;
       }
-    }), _el$23);
-    _$setProp(_el$23, "flexDirection", "column");
-    _$setProp(_el$23, "flexGrow", 1);
-    _$setProp(_el$23, "minHeight", 0);
-    _$setProp(_el$23, "border", true);
-    _$setProp(_el$23, "onMouseDown", () => {
+    }), _el$25);
+    _$setProp(_el$25, "flexDirection", "column");
+    _$setProp(_el$25, "flexGrow", 1);
+    _$setProp(_el$25, "minHeight", 0);
+    _$setProp(_el$25, "border", true);
+    _$setProp(_el$25, "onMouseDown", () => {
       props.panel.focus();
       setSubFocus("content");
     });
-    _$insert(_el$23, _$createComponent(Show, {
+    _$insert(_el$25, _$createComponent(Show, {
       get when() {
         return error();
       },
       get children() {
-        var _el$24 = _$createElement("box"), _el$25 = _$createElement("text");
-        _$insertNode(_el$24, _el$25);
-        _$setProp(_el$24, "padding", 1);
-        _$insert(_el$25, error);
-        _$effect((_$p) => _$setProp(_el$25, "fg", context.theme.text.feedback.error.base, _$p));
-        return _el$24;
+        var _el$26 = _$createElement("box"), _el$27 = _$createElement("text");
+        _$insertNode(_el$26, _el$27);
+        _$setProp(_el$26, "padding", 1);
+        _$insert(_el$27, error);
+        _$effect((_$p) => _$setProp(_el$27, "fg", context.theme.text.feedback.error.base, _$p));
+        return _el$26;
       }
     }), null);
-    _$insert(_el$23, _$createComponent(Show, {
+    _$insert(_el$25, _$createComponent(Show, {
       get when() {
         return loaded();
       },
       get fallback() {
         return (() => {
-          var _el$31 = _$createElement("box"), _el$32 = _$createElement("text"), _el$33 = _$createElement("text");
-          _$insertNode(_el$31, _el$32);
-          _$insertNode(_el$31, _el$33);
-          _$setProp(_el$31, "flexDirection", "column");
-          _$setProp(_el$31, "padding", 1);
-          _$setProp(_el$31, "gap", 1);
-          _$setProp(_el$31, "flexGrow", 1);
-          _$insert(_el$32, () => loading() ? "Loading artifact\u2026" : "No artifacts found for this agy session.");
-          _$insert(_el$33, (() => {
+          var _el$33 = _$createElement("box"), _el$34 = _$createElement("text"), _el$35 = _$createElement("text");
+          _$insertNode(_el$33, _el$34);
+          _$insertNode(_el$33, _el$35);
+          _$setProp(_el$33, "flexDirection", "column");
+          _$setProp(_el$33, "padding", 1);
+          _$setProp(_el$33, "gap", 1);
+          _$setProp(_el$33, "flexGrow", 1);
+          _$insert(_el$34, () => loading() ? "Loading artifact\u2026" : "No artifacts found for this agy session.");
+          _$insert(_el$35, (() => {
             var _c$ = _$memo(() => !!cascadeId());
             return () => _c$() ? `Brain dir: ~/.gemini/antigravity-cli/brain/${cascadeId()}` : "Open or attach an agy session with /agy first.";
           })());
           _$effect((_p$) => {
             var _v$19 = context.theme.text.muted, _v$20 = context.theme.text.faint;
-            _v$19 !== _p$.e && (_p$.e = _$setProp(_el$32, "fg", _v$19, _p$.e));
-            _v$20 !== _p$.t && (_p$.t = _$setProp(_el$33, "fg", _v$20, _p$.t));
+            _v$19 !== _p$.e && (_p$.e = _$setProp(_el$34, "fg", _v$19, _p$.e));
+            _v$20 !== _p$.t && (_p$.t = _$setProp(_el$35, "fg", _v$20, _p$.t));
             return _p$;
           }, {
             e: undefined,
             t: undefined
           });
-          return _el$31;
+          return _el$33;
         })();
       },
       children: (doc) => [(() => {
-        var _el$34 = _$createElement("box"), _el$35 = _$createElement("text");
-        _$insertNode(_el$34, _el$35);
-        _$setProp(_el$34, "flexDirection", "column");
-        _$setProp(_el$34, "flexShrink", 0);
-        _$setProp(_el$34, "width", "100%");
-        _$setProp(_el$34, "paddingLeft", 1);
-        _$setProp(_el$34, "paddingRight", 1);
-        _$setProp(_el$35, "wrapMode", "none");
-        _$insert(_el$35, () => truncate(metaLine(), Math.max(16, props.panel.width - listWidth() - 4)));
-        _$insert(_el$34, _$createComponent(Show, {
+        var _el$36 = _$createElement("box"), _el$37 = _$createElement("text");
+        _$insertNode(_el$36, _el$37);
+        _$setProp(_el$36, "flexDirection", "column");
+        _$setProp(_el$36, "flexShrink", 0);
+        _$setProp(_el$36, "width", "100%");
+        _$setProp(_el$36, "paddingLeft", 1);
+        _$setProp(_el$36, "paddingRight", 1);
+        _$setProp(_el$37, "wrapMode", "none");
+        _$insert(_el$37, () => truncate(metaLine(), Math.max(16, props.panel.width - listWidth() - 4)));
+        _$insert(_el$36, _$createComponent(Show, {
           get when() {
             return doc().artifact.summary;
           },
           children: (sum) => (() => {
-            var _el$37 = _$createElement("text");
-            _$setProp(_el$37, "wrapMode", "word");
-            _$insert(_el$37, () => truncate(sum(), 240));
-            _$effect((_$p) => _$setProp(_el$37, "fg", context.theme.text.muted, _$p));
-            return _el$37;
+            var _el$39 = _$createElement("text");
+            _$setProp(_el$39, "wrapMode", "word");
+            _$insert(_el$39, () => truncate(sum(), 240));
+            _$effect((_$p) => _$setProp(_el$39, "fg", context.theme.text.muted, _$p));
+            return _el$39;
           })()
         }), null);
         _$effect((_p$) => {
           var _v$21 = context.theme.background.raised.base, _v$22 = context.theme.text.faint;
-          _v$21 !== _p$.e && (_p$.e = _$setProp(_el$34, "backgroundColor", _v$21, _p$.e));
-          _v$22 !== _p$.t && (_p$.t = _$setProp(_el$35, "fg", _v$22, _p$.t));
+          _v$21 !== _p$.e && (_p$.e = _$setProp(_el$36, "backgroundColor", _v$21, _p$.e));
+          _v$22 !== _p$.t && (_p$.t = _$setProp(_el$37, "fg", _v$22, _p$.t));
           return _p$;
         }, {
           e: undefined,
           t: undefined
         });
-        return _el$34;
+        return _el$36;
       })(), _$createComponent(Show, {
         get when() {
           return !doc().isBinary;
         },
         get fallback() {
           return (() => {
-            var _el$38 = _$createElement("box"), _el$39 = _$createElement("text"), _el$40 = _$createElement("text"), _el$41 = _$createElement("text"), _el$42 = _$createElement("text");
-            _$insertNode(_el$38, _el$39);
-            _$insertNode(_el$38, _el$40);
-            _$insertNode(_el$38, _el$41);
-            _$insertNode(_el$38, _el$42);
-            _$setProp(_el$38, "flexDirection", "column");
-            _$setProp(_el$38, "padding", 1);
-            _$setProp(_el$38, "gap", 1);
-            _$setProp(_el$38, "flexGrow", 1);
-            _$insert(_el$39, () => `Binary artifact (${doc().artifact.name})`);
-            _$insert(_el$40, () => `Size: ${formatBytes(doc().artifact.sizeBytes)} \xB7 Updated: ${formatShortAge(doc().artifact.updatedAt)}`);
-            _$setProp(_el$41, "wrapMode", "word");
-            _$insert(_el$41, () => `Path: ${doc().artifact.path}`);
-            _$insertNode(_el$42, _$createTextNode(`Press [c] to copy file path to clipboard.`));
-            _$setProp(_el$42, "onMouseDown", () => handleCopyPath());
+            var _el$40 = _$createElement("box"), _el$41 = _$createElement("text"), _el$42 = _$createElement("text"), _el$43 = _$createElement("text"), _el$44 = _$createElement("text");
+            _$insertNode(_el$40, _el$41);
+            _$insertNode(_el$40, _el$42);
+            _$insertNode(_el$40, _el$43);
+            _$insertNode(_el$40, _el$44);
+            _$setProp(_el$40, "flexDirection", "column");
+            _$setProp(_el$40, "padding", 1);
+            _$setProp(_el$40, "gap", 1);
+            _$setProp(_el$40, "flexGrow", 1);
+            _$insert(_el$41, () => `Binary artifact (${doc().artifact.name})`);
+            _$insert(_el$42, () => `Size: ${formatBytes(doc().artifact.sizeBytes)} \xB7 Updated: ${formatShortAge(doc().artifact.updatedAt)}`);
+            _$setProp(_el$43, "wrapMode", "word");
+            _$insert(_el$43, () => `Path: ${doc().artifact.path}`);
+            _$insertNode(_el$44, _$createTextNode(`Press [c] to copy file path to clipboard.`));
+            _$setProp(_el$44, "onMouseDown", () => handleCopyPath());
             _$effect((_p$) => {
               var _v$23 = context.theme.text.feedback.info.base, _v$24 = context.theme.text.muted, _v$25 = context.theme.text.faint, _v$26 = context.theme.text.action.primary.base;
-              _v$23 !== _p$.e && (_p$.e = _$setProp(_el$39, "fg", _v$23, _p$.e));
-              _v$24 !== _p$.t && (_p$.t = _$setProp(_el$40, "fg", _v$24, _p$.t));
-              _v$25 !== _p$.a && (_p$.a = _$setProp(_el$41, "fg", _v$25, _p$.a));
-              _v$26 !== _p$.o && (_p$.o = _$setProp(_el$42, "fg", _v$26, _p$.o));
+              _v$23 !== _p$.e && (_p$.e = _$setProp(_el$41, "fg", _v$23, _p$.e));
+              _v$24 !== _p$.t && (_p$.t = _$setProp(_el$42, "fg", _v$24, _p$.t));
+              _v$25 !== _p$.a && (_p$.a = _$setProp(_el$43, "fg", _v$25, _p$.a));
+              _v$26 !== _p$.o && (_p$.o = _$setProp(_el$44, "fg", _v$26, _p$.o));
               return _p$;
             }, {
               e: undefined,
@@ -2033,53 +2058,53 @@ function ArtifactPane(props) {
               a: undefined,
               o: undefined
             });
-            return _el$38;
+            return _el$40;
           })();
         },
         get children() {
-          var _el$36 = _$createElement("scrollbox");
+          var _el$38 = _$createElement("scrollbox");
           var _ref$2 = contentScrollRef;
-          typeof _ref$2 === "function" ? _$use(_ref$2, _el$36) : contentScrollRef = _el$36;
-          _$setProp(_el$36, "width", "100%");
-          _$setProp(_el$36, "flexGrow", 1);
-          _$setProp(_el$36, "minHeight", 0);
-          _$setProp(_el$36, "paddingLeft", 1);
-          _$setProp(_el$36, "paddingRight", 1);
-          _$insert(_el$36, _$createComponent(For, {
+          typeof _ref$2 === "function" ? _$use(_ref$2, _el$38) : contentScrollRef = _el$38;
+          _$setProp(_el$38, "width", "100%");
+          _$setProp(_el$38, "flexGrow", 1);
+          _$setProp(_el$38, "minHeight", 0);
+          _$setProp(_el$38, "paddingLeft", 1);
+          _$setProp(_el$38, "paddingRight", 1);
+          _$insert(_el$38, _$createComponent(For, {
             get each() {
               return renderedLines();
             },
             children: (line) => (() => {
-              var _el$44 = _$createElement("box"), _el$45 = _$createElement("text");
-              _$insertNode(_el$44, _el$45);
-              _$setProp(_el$44, "width", "100%");
-              _$setProp(_el$45, "wrapMode", "word");
-              _$insert(_el$45, () => line.text || " ");
+              var _el$46 = _$createElement("box"), _el$47 = _$createElement("text");
+              _$insertNode(_el$46, _el$47);
+              _$setProp(_el$46, "width", "100%");
+              _$setProp(_el$47, "wrapMode", "word");
+              _$insert(_el$47, () => line.text || " ");
               _$effect((_p$) => {
                 var _v$27 = line.kind === "code_line" ? context.theme.background.raised.base : undefined, _v$28 = lineColor(line.kind);
-                _v$27 !== _p$.e && (_p$.e = _$setProp(_el$44, "backgroundColor", _v$27, _p$.e));
-                _v$28 !== _p$.t && (_p$.t = _$setProp(_el$45, "fg", _v$28, _p$.t));
+                _v$27 !== _p$.e && (_p$.e = _$setProp(_el$46, "backgroundColor", _v$27, _p$.e));
+                _v$28 !== _p$.t && (_p$.t = _$setProp(_el$47, "fg", _v$28, _p$.t));
                 return _p$;
               }, {
                 e: undefined,
                 t: undefined
               });
-              return _el$44;
+              return _el$46;
             })()
           }));
-          return _el$36;
+          return _el$38;
         }
       })]
     }), null);
-    _$insertNode(_el$26, _el$27);
-    _$setProp(_el$26, "flexDirection", "row");
-    _$setProp(_el$26, "flexShrink", 0);
-    _$setProp(_el$26, "justifyContent", "space-between");
-    _$setProp(_el$26, "width", "100%");
-    _$setProp(_el$26, "paddingLeft", 1);
-    _$setProp(_el$26, "paddingRight", 1);
-    _$setProp(_el$27, "wrapMode", "none");
-    _$insert(_el$27, () => truncate(props.panel.focused ? "\u2191\u2193/jk scroll \xB7 J/K fast \xB7 n/p file \xB7 o list \xB7 w md/raw \xB7 y copy \xB7 c path \xB7 r reload \xB7 f full \xB7 esc close" : "click pane to focus \xB7 /artifact", Math.max(18, props.panel.width - 2)));
+    _$insertNode(_el$28, _el$29);
+    _$setProp(_el$28, "flexDirection", "row");
+    _$setProp(_el$28, "flexShrink", 0);
+    _$setProp(_el$28, "justifyContent", "space-between");
+    _$setProp(_el$28, "width", "100%");
+    _$setProp(_el$28, "paddingLeft", 1);
+    _$setProp(_el$28, "paddingRight", 1);
+    _$setProp(_el$29, "wrapMode", "none");
+    _$insert(_el$29, () => truncate(props.panel.focused ? `\u2191\u2193/jk scroll \xB7 J/K fast \xB7 n/p file \xB7 o list \xB7 w md/raw \xB7 y copy \xB7 c path${hasFileViewer() ? " \xB7 v viewer" : ""} \xB7 r reload \xB7 f full \xB7 esc close` : "click pane to focus \xB7 /artifact", Math.max(18, props.panel.width - 2)));
     _$effect((_p$) => {
       var _v$4 = context.theme.background.base, _v$5 = context.theme.background.raised.base, _v$6 = props.panel.focused ? context.theme.text.action.primary.base : context.theme.border.base, _v$7 = context.theme.text.base, _v$8 = context.theme.text.muted, _v$9 = context.theme.text.action.primary.base, _v$0 = context.theme.text.muted, _v$1 = context.theme.text.faint, _v$10 = context.theme.text.faint, _v$11 = context.theme.text.muted, _v$12 = props.panel.focused && subFocus() === "content" ? context.theme.text.action.primary.base : context.theme.border.base, _v$13 = context.theme.background.base, _v$14 = context.theme.background.raised.base, _v$15 = context.theme.text.faint;
       _v$4 !== _p$.e && (_p$.e = _$setProp(_el$, "backgroundColor", _v$4, _p$.e));
@@ -2090,12 +2115,12 @@ function ArtifactPane(props) {
       _v$9 !== _p$.n && (_p$.n = _$setProp(_el$1, "fg", _v$9, _p$.n));
       _v$0 !== _p$.s && (_p$.s = _$setProp(_el$12, "fg", _v$0, _p$.s));
       _v$1 !== _p$.h && (_p$.h = _$setProp(_el$14, "fg", _v$1, _p$.h));
-      _v$10 !== _p$.r && (_p$.r = _$setProp(_el$17, "fg", _v$10, _p$.r));
-      _v$11 !== _p$.d && (_p$.d = _$setProp(_el$19, "fg", _v$11, _p$.d));
-      _v$12 !== _p$.l && (_p$.l = _$setProp(_el$23, "borderColor", _v$12, _p$.l));
-      _v$13 !== _p$.u && (_p$.u = _$setProp(_el$23, "backgroundColor", _v$13, _p$.u));
-      _v$14 !== _p$.c && (_p$.c = _$setProp(_el$26, "backgroundColor", _v$14, _p$.c));
-      _v$15 !== _p$.w && (_p$.w = _$setProp(_el$27, "fg", _v$15, _p$.w));
+      _v$10 !== _p$.r && (_p$.r = _$setProp(_el$19, "fg", _v$10, _p$.r));
+      _v$11 !== _p$.d && (_p$.d = _$setProp(_el$21, "fg", _v$11, _p$.d));
+      _v$12 !== _p$.l && (_p$.l = _$setProp(_el$25, "borderColor", _v$12, _p$.l));
+      _v$13 !== _p$.u && (_p$.u = _$setProp(_el$25, "backgroundColor", _v$13, _p$.u));
+      _v$14 !== _p$.c && (_p$.c = _$setProp(_el$28, "backgroundColor", _v$14, _p$.c));
+      _v$15 !== _p$.w && (_p$.w = _$setProp(_el$29, "fg", _v$15, _p$.w));
       return _p$;
     }, {
       e: undefined,
@@ -5253,11 +5278,17 @@ var tui_default = Plugin.define({
         });
       }
     };
+    const FILE_VIEWER_COMMAND_ID = "fileviewer.view";
+    const FILE_VIEWER_CLOSE_COMMAND_ID = "fileviewer.close";
+    const hasFileViewer = () => context.keymap.commands().some((c) => c.id === FILE_VIEWER_COMMAND_ID);
     const handleArtifactCommand = async (rawArg) => {
       const tokens = (rawArg ?? "").trim().split(/\s+/).filter(Boolean);
       const lowerTokens = tokens.map((t) => t.toLowerCase());
       if (lowerTokens.includes("close") || lowerTokens.includes("off")) {
         context.ui.panel.close();
+        if (context.keymap.commands().some((c) => c.id === FILE_VIEWER_CLOSE_COMMAND_ID)) {
+          context.keymap.dispatch(FILE_VIEWER_CLOSE_COMMAND_ID);
+        }
         return;
       }
       const sid = currentSessionID();
@@ -5272,17 +5303,21 @@ var tui_default = Plugin.define({
       }
       let presentation;
       let forceList = false;
+      let forceBuiltin = false;
       const queryParts = [];
       for (const tok of tokens) {
         const lower = tok.toLowerCase();
-        if (lower === "full" || lower === "fullscreen")
+        if (lower === "full" || lower === "fullscreen") {
           presentation = "fullscreen";
-        else if (lower === "pane" || lower === "panel")
+          forceBuiltin = true;
+        } else if (lower === "builtin" || lower === "pane" || lower === "panel") {
           presentation = "panel";
-        else if (lower === "list" || lower === "pick")
+          forceBuiltin = true;
+        } else if (lower === "list" || lower === "pick") {
           forceList = true;
-        else
+        } else {
           queryParts.push(tok);
+        }
       }
       const query = queryParts.join(" ").trim();
       let listRes;
@@ -5317,13 +5352,21 @@ var tui_default = Plugin.define({
         });
         return;
       }
-      const openArtifactInPanel = (name, pres) => {
+      const fileViewerInstalled = hasFileViewer();
+      const openArtifact = (item, opts = {}) => {
+        if (fileViewerInstalled && !opts.builtin) {
+          if (context.ui.panel.current()?.name === ARTIFACT_PANEL_NAME) {
+            context.ui.panel.close();
+          }
+          context.keymap.dispatch(FILE_VIEWER_COMMAND_ID, item.path);
+          return;
+        }
         setArtifactPreset((prev) => ({
-          name,
+          name: item.name,
           version: prev.version + 1
         }));
-        const opened = context.ui.panel.open(ARTIFACT_PANEL_NAME, pres ? {
-          presentation: pres
+        const opened = context.ui.panel.open(ARTIFACT_PANEL_NAME, opts.pres ? {
+          presentation: opts.pres
         } : undefined);
         if (!opened) {
           context.ui.toast.show({
@@ -5339,7 +5382,10 @@ var tui_default = Plugin.define({
         const stripMd = (s) => s.toLowerCase().replace(/\.md$/i, "");
         const match = items.find((a) => a.name.toLowerCase() === qLower) || items.find((a) => stripMd(a.name) === stripMd(qLower)) || items.find((a) => a.name.toLowerCase().startsWith(qLower)) || items.find((a) => a.name.toLowerCase().includes(qLower));
         if (match) {
-          openArtifactInPanel(match.name, presentation);
+          openArtifact(match, {
+            pres: presentation,
+            builtin: forceBuiltin
+          });
           return;
         }
         context.ui.toast.show({
@@ -5350,14 +5396,80 @@ var tui_default = Plugin.define({
         });
       }
       if (!forceList && items.length === 1) {
-        openArtifactInPanel(items[0].name, presentation);
+        openArtifact(items[0], {
+          pres: presentation,
+          builtin: forceBuiltin
+        });
         return;
       }
       const byName = new Map(items.map((a) => [a.name, a]));
-      let openFullscreenName = null;
+      let pendingAction = null;
+      const actions = fileViewerInstalled ? [{
+        bind: "ctrl+a",
+        title: "Built-in pane",
+        side: "left",
+        selection: "required",
+        onTrigger: (val) => {
+          if (!val)
+            return;
+          pendingAction = {
+            kind: "builtin",
+            name: val
+          };
+          context.ui.dialog.clear();
+        }
+      }, {
+        bind: "ctrl+y",
+        title: "Copy path",
+        side: "left",
+        selection: "required",
+        onTrigger: (val) => {
+          const target = val ? byName.get(val) : undefined;
+          if (!target)
+            return;
+          const ok = copyToClipboard(target.path);
+          context.ui.toast.show({
+            title: "Antigravity artifact",
+            message: ok ? `Copied: ${target.path}` : target.path,
+            variant: ok ? "success" : "info",
+            duration: 2400
+          });
+        }
+      }] : [{
+        bind: "ctrl+f",
+        title: "Fullscreen",
+        side: "left",
+        selection: "required",
+        onTrigger: (val) => {
+          if (!val)
+            return;
+          pendingAction = {
+            kind: "fullscreen",
+            name: val
+          };
+          context.ui.dialog.clear();
+        }
+      }, {
+        bind: "ctrl+y",
+        title: "Copy path",
+        side: "left",
+        selection: "required",
+        onTrigger: (val) => {
+          const target = val ? byName.get(val) : undefined;
+          if (!target)
+            return;
+          const ok = copyToClipboard(target.path);
+          context.ui.toast.show({
+            title: "Antigravity artifact",
+            message: ok ? `Copied: ${target.path}` : target.path,
+            variant: ok ? "success" : "info",
+            duration: 2400
+          });
+        }
+      }];
       const picked = await context.ui.dialog.select({
         title: `Antigravity Artifacts (${listRes.cascadeId.slice(0, 8)})`,
-        placeholder: "Filter artifacts by name or summary\u2026",
+        placeholder: fileViewerInstalled ? "Enter opens in file-viewer \xB7 filter by name or summary\u2026" : "Filter artifacts by name or summary\u2026",
         options: items.map((a) => ({
           title: a.requestFeedback ? `${a.name} [review]` : a.name,
           value: a.name,
@@ -5365,43 +5477,28 @@ var tui_default = Plugin.define({
           description: a.summary ? truncate(a.summary, 88) : `${a.kind} \xB7 ${a.sizeBytes >= 1024 ? `${(a.sizeBytes / 1024).toFixed(1)}KB` : `${a.sizeBytes}B`}`,
           footer: formatShortAge(a.updatedAt)
         })),
-        actions: [{
-          bind: "ctrl+f",
-          title: "Fullscreen",
-          side: "left",
-          selection: "required",
-          onTrigger: (val) => {
-            if (!val)
-              return;
-            openFullscreenName = val;
-            context.ui.dialog.clear();
-          }
-        }, {
-          bind: "ctrl+y",
-          title: "Copy path",
-          side: "left",
-          selection: "required",
-          onTrigger: (val) => {
-            const target = val ? byName.get(val) : undefined;
-            if (!target)
-              return;
-            const ok = copyToClipboard(target.path);
-            context.ui.toast.show({
-              title: "Antigravity artifact",
-              message: ok ? `Copied: ${target.path}` : target.path,
-              variant: ok ? "success" : "info",
-              duration: 2400
-            });
-          }
-        }]
+        actions
       });
-      if (openFullscreenName) {
-        openArtifactInPanel(openFullscreenName, "fullscreen");
+      if (pendingAction) {
+        const act = pendingAction;
+        const target = byName.get(act.name);
+        if (target) {
+          openArtifact(target, {
+            pres: act.kind === "fullscreen" ? "fullscreen" : undefined,
+            builtin: true
+          });
+        }
         return;
       }
       if (!picked)
         return;
-      openArtifactInPanel(picked, presentation);
+      const target = byName.get(picked);
+      if (!target)
+        return;
+      openArtifact(target, {
+        pres: presentation,
+        builtin: forceBuiltin
+      });
     };
     const hydrationTimers = new Set;
     const ensureFormHydrated = (sessionID, expectedFormID) => {

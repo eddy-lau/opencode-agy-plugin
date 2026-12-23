@@ -337,6 +337,16 @@ export function ArtifactPane(props: ArtifactPaneProps) {
     })
   }
 
+  const hasFileViewer = () =>
+    context.keymap.commands().some((c) => c.id === "fileviewer.view")
+
+  const handleOpenInFileViewer = () => {
+    const doc = loaded()
+    if (!doc?.artifact.path || !hasFileViewer()) return
+    props.panel.close()
+    context.keymap.dispatch("fileviewer.view", doc.artifact.path)
+  }
+
   // Focused-only keymap: never steals keys while typing in OpenCode's prompt.
   context.keymap.layer(() => ({
     mode: "global",
@@ -443,6 +453,11 @@ export function ArtifactPane(props: ArtifactPaneProps) {
         id: "agy.artifact.copy-path",
         bind: "c",
         run: () => handleCopyPath(),
+      },
+      {
+        id: "agy.artifact.fileviewer",
+        bind: "v",
+        run: () => handleOpenInFileViewer(),
       },
       {
         id: "agy.artifact.refresh",
@@ -596,6 +611,15 @@ export function ArtifactPane(props: ArtifactPaneProps) {
             >
               {"[c] path"}
             </text>
+            <Show when={hasFileViewer()}>
+              <text
+                fg={context.theme.text.feedback.info.base}
+                wrapMode="none"
+                onMouseDown={() => handleOpenInFileViewer()}
+              >
+                {"[v] viewer"}
+              </text>
+            </Show>
           </box>
 
           <box flexDirection="row" gap={1} flexShrink={0}>
@@ -799,7 +823,7 @@ export function ArtifactPane(props: ArtifactPaneProps) {
         <text fg={context.theme.text.faint} wrapMode="none">
           {truncate(
             props.panel.focused
-              ? "↑↓/jk scroll · J/K fast · n/p file · o list · w md/raw · y copy · c path · r reload · f full · esc close"
+              ? `↑↓/jk scroll · J/K fast · n/p file · o list · w md/raw · y copy · c path${hasFileViewer() ? " · v viewer" : ""} · r reload · f full · esc close`
               : "click pane to focus · /artifact",
             Math.max(18, props.panel.width - 2),
           )}

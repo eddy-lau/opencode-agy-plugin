@@ -951,6 +951,11 @@ export default Plugin.define({
       }
     }
 
+    const FILE_VIEWER_COMMAND_ID = "fileviewer.view"
+    const FILE_VIEWER_CLOSE_COMMAND_ID = "fileviewer.close"
+    const hasFileViewer = () =>
+      context.keymap.commands().some((c) => c.id === FILE_VIEWER_COMMAND_ID)
+
     const handleArtifactCommand = async (rawArg?: string) => {
       const tokens = (rawArg ?? "")
         .trim()
@@ -960,6 +965,9 @@ export default Plugin.define({
 
       if (lowerTokens.includes("close") || lowerTokens.includes("off")) {
         context.ui.panel.close()
+        if (context.keymap.commands().some((c) => c.id === FILE_VIEWER_CLOSE_COMMAND_ID)) {
+          context.keymap.dispatch(FILE_VIEWER_CLOSE_COMMAND_ID)
+        }
         return
       }
 
@@ -976,13 +984,21 @@ export default Plugin.define({
 
       let presentation: "panel" | "fullscreen" | undefined
       let forceList = false
+      let forceBuiltin = false
       const queryParts: string[] = []
       for (const tok of tokens) {
         const lower = tok.toLowerCase()
-        if (lower === "full" || lower === "fullscreen") presentation = "fullscreen"
-        else if (lower === "pane" || lower === "panel") presentation = "panel"
-        else if (lower === "list" || lower === "pick") forceList = true
-        else queryParts.push(tok)
+        if (lower === "full" || lower === "fullscreen") {
+          presentation = "fullscreen"
+          forceBuiltin = true
+        } else if (lower === "builtin" || lower === "pane" || lower === "panel") {
+          presentation = "panel"
+          forceBuiltin = true
+        } else if (lower === "list" || lower === "pick") {
+          forceList = true
+        } else {
+          queryParts.push(tok)
+        }
       }
       const query = queryParts.join(" ").trim()
 
@@ -1019,11 +1035,23 @@ export default Plugin.define({
         return
       }
 
-      const openArtifactInPanel = (name: string, pres?: "panel" | "fullscreen") => {
-        setArtifactPreset((prev) => ({ name, version: prev.version + 1 }))
+      const fileViewerInstalled = hasFileViewer()
+
+      const openArtifact = (
+        item: (typeof items)[number],
+        opts: { pres?: "panel" | "fullscreen"; builtin?: boolean } = {},
+      ) => {
+        if (fileViewerInstalled && !opts.builtin) {
+          if (context.ui.panel.current()?.name === ARTIFACT_PANEL_NAME) {
+            context.ui.panel.close()
+          }
+          context.keymap.dispatch(FILE_VIEWER_COMMAND_ID, item.path)
+          return
+        }
+        setArtifactPreset((prev) => ({ name: item.name, version: prev.version + 1 }))
         const opened = context.ui.panel.open(
           ARTIFACT_PANEL_NAME,
-          pres ? { presentation: pres } : undefined,
+          opts.pres ? { presentation: opts.pres } : undefined,
         )
         if (!opened) {
           context.ui.toast.show({
@@ -1045,7 +1073,7 @@ export default Plugin.define({
           items.find((a) => a.name.toLowerCase().startsWith(qLower)) ||
           items.find((a) => a.name.toLowerCase().includes(qLower))
         if (match) {
-          openArtifactInPanel(match.name, presentation)
+          openArtifact(match, { pres: presentation, builtin: forceBuiltin })
           return
         }
         context.ui.toast.show({
@@ -1058,15 +1086,79 @@ export default Plugin.define({
 
       // Single artifact opens immediately unless `/artifact list` was requested
       if (!forceList && items.length === 1) {
-        openArtifactInPanel(items[0]!.name, presentation)
+        openArtifact(items[0]!, { pres: presentation, builtin: forceBuiltin })
         return
       }
 
       const byName = new Map(items.map((a) => [a.name, a]))
-      let openFullscreenName: string | null = null
+      let pendingAction: { kind: "fullscreen" | "builtin"; name: string } | null = null
+      const actions = fileViewerInstalled
+        ? [
+            {
+              bind: "ctrl+a",
+              title: "Built-in pane",
+              side: "left" as const,
+              selection: "required" as const,
+              onTrigger: (val: string) => {
+                if (!val) return
+                pendingAction = { kind: "builtin", name: val }
+                context.ui.dialog.clear()
+              },
+            },
+            {
+              bind: "ctrl+y",
+              title: "Copy path",
+              side: "left" as const,
+              selection: "required" as const,
+              onTrigger: (val: string) => {
+                const target = val ? byName.get(val) : undefined
+                if (!target) return
+                const ok = copyToClipboard(target.path)
+                context.ui.toast.show({
+                  title: "Antigravity artifact",
+                  message: ok ? `Copied: ${target.path}` : target.path,
+                  variant: ok ? "success" : "info",
+                  duration: 2400,
+                })
+              },
+            },
+          ]
+        : [
+            {
+              bind: "ctrl+f",
+              title: "Fullscreen",
+              side: "left" as const,
+              selection: "required" as const,
+              onTrigger: (val: string) => {
+                if (!val) return
+                pendingAction = { kind: "fullscreen", name: val }
+                context.ui.dialog.clear()
+              },
+            },
+            {
+              bind: "ctrl+y",
+              title: "Copy path",
+              side: "left" as const,
+              selection: "required" as const,
+              onTrigger: (val: string) => {
+                const target = val ? byName.get(val) : undefined
+                if (!target) return
+                const ok = copyToClipboard(target.path)
+                context.ui.toast.show({
+                  title: "Antigravity artifact",
+                  message: ok ? `Copied: ${target.path}` : target.path,
+                  variant: ok ? "success" : "info",
+                  duration: 2400,
+                })
+              },
+            },
+          ]
+
       const picked = await context.ui.dialog.select<string>({
         title: `Antigravity Artifacts (${listRes.cascadeId.slice(0, 8)})`,
-        placeholder: "Filter artifacts by name or summary…",
+        placeholder: fileViewerInstalled
+          ? "Enter opens in file-viewer · filter by name or summary…"
+          : "Filter artifacts by name or summary…",
         options: items.map((a) => ({
           title: a.requestFeedback ? `${a.name} [review]` : a.name,
           value: a.name,
@@ -1076,44 +1168,24 @@ export default Plugin.define({
             : `${a.kind} · ${a.sizeBytes >= 1024 ? `${(a.sizeBytes / 1024).toFixed(1)}KB` : `${a.sizeBytes}B`}`,
           footer: formatShortAge(a.updatedAt),
         })),
-        actions: [
-          {
-            bind: "ctrl+f",
-            title: "Fullscreen",
-            side: "left",
-            selection: "required",
-            onTrigger: (val) => {
-              if (!val) return
-              openFullscreenName = val
-              context.ui.dialog.clear()
-            },
-          },
-          {
-            bind: "ctrl+y",
-            title: "Copy path",
-            side: "left",
-            selection: "required",
-            onTrigger: (val) => {
-              const target = val ? byName.get(val) : undefined
-              if (!target) return
-              const ok = copyToClipboard(target.path)
-              context.ui.toast.show({
-                title: "Antigravity artifact",
-                message: ok ? `Copied: ${target.path}` : target.path,
-                variant: ok ? "success" : "info",
-                duration: 2400,
-              })
-            },
-          },
-        ],
+        actions,
       })
 
-      if (openFullscreenName) {
-        openArtifactInPanel(openFullscreenName, "fullscreen")
+      if (pendingAction) {
+        const act = pendingAction as { kind: "fullscreen" | "builtin"; name: string }
+        const target = byName.get(act.name)
+        if (target) {
+          openArtifact(target, {
+            pres: act.kind === "fullscreen" ? "fullscreen" : undefined,
+            builtin: true,
+          })
+        }
         return
       }
       if (!picked) return
-      openArtifactInPanel(picked, presentation)
+      const target = byName.get(picked)
+      if (!target) return
+      openArtifact(target, { pres: presentation, builtin: forceBuiltin })
     }
 
     // Track pending hydration timers so they clean up cleanly on plugin unload.
