@@ -8,6 +8,10 @@ export interface SessionBinding {
   trajectoryId: string
   workspaceDir: string
   title?: string
+  /** Last non-placeholder title reported by `agy acp` (tracked independently from user renames). */
+  acpTitle?: string
+  /** True once the user explicitly renamed the session in OpenCode; prevents ACP title sync from reverting it. */
+  titleLocked?: boolean
   mode?: string
   nonPlanMode?: string
   thoughtLevel?: string
@@ -56,6 +60,8 @@ function normalizeData(raw: unknown): SessionMapData {
         updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date(0).toISOString(),
       }
       if (typeof item.title === "string" && item.title) binding.title = item.title
+      if (typeof item.acpTitle === "string" && item.acpTitle) binding.acpTitle = item.acpTitle
+      if (item.titleLocked === true) binding.titleLocked = true
       if (typeof item.mode === "string" && item.mode) binding.mode = item.mode
       if (typeof item.nonPlanMode === "string" && item.nonPlanMode) binding.nonPlanMode = item.nonPlanMode
       if (typeof item.thoughtLevel === "string" && item.thoughtLevel) binding.thoughtLevel = item.thoughtLevel
@@ -164,6 +170,8 @@ export class SessionMap {
       trajectoryId?: string
       workspaceDir: string
       title?: string
+      acpTitle?: string
+      titleLocked?: boolean
       mode?: string
       nonPlanMode?: string
       thoughtLevel?: string
@@ -183,6 +191,10 @@ export class SessionMap {
       }
       const title = input.title ?? prev?.title
       if (title) next.title = title
+      const acpTitle = input.acpTitle ?? prev?.acpTitle
+      if (acpTitle) next.acpTitle = acpTitle
+      const titleLocked = input.titleLocked ?? prev?.titleLocked
+      if (titleLocked === true) next.titleLocked = true
       const mode = input.mode ?? prev?.mode
       if (mode) next.mode = mode
       const nonPlanMode = input.nonPlanMode ?? prev?.nonPlanMode

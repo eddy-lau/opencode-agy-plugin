@@ -32,9 +32,11 @@ import {
   buildAcpPromptBlocksFromFiles,
   buildReadOnlyCompactionResult,
   createAgyProviderSdk,
+  isPlaceholderSessionTitle,
   mapAgyToolDetail,
   mapContextMeterToOpenCodeTokens,
   normalizeAcpMode,
+  shouldApplyDiscoveredAcpTitle,
   type AgyProviderSdk,
 } from "./provider.ts"
 import {
@@ -424,6 +426,7 @@ export default Plugin.define({
       handleTransportRecovery: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleTransportRecovery"]>
       onSessionBound: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onSessionBound"]>
       onTitleDiscovered: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onTitleDiscovered"]>
+      onAutoFallbackTitle?: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onAutoFallbackTitle"]>
       consumePendingMode: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["consumePendingMode"]>
       onModeChanged: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onModeChanged"]>
       consumePendingThoughtLevel: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["consumePendingThoughtLevel"]>
@@ -486,6 +489,8 @@ export default Plugin.define({
     const pendingThoughtLevelBySession = runtime.pendingThoughtLevelBySession
     const activePendingBySession = runtime.activePendingBySession
     const observedContextLimitByModel = runtime.observedContextLimitByModel
+    const autoFallbackTitleBySession = new Map<string, string>()
+    const pendingPluginTitleBySession = new Map<string, string>()
 
     const syncObservedContextLimit = (modelId: string, maxTokens: number) => {
       const cleanId = modelId.trim() || AGY_DEFAULT_MODEL_ID
@@ -583,11 +588,19 @@ export default Plugin.define({
               cwd: targetDir,
             }),
           )
+          const forkTitle = info?.title?.trim()
+          const parentAcpTitle = parentBinding.acpTitle || parentBinding.title
+          const lockForkTitle = Boolean(
+            parentBinding.titleLocked ||
+              (forkTitle && !isPlaceholderSessionTitle(forkTitle) && forkTitle !== parentAcpTitle),
+          )
           sessionMap.bind(sid, {
             cascadeId: forked.cascadeId,
             trajectoryId: forked.trajectoryId || forked.cascadeId,
             workspaceDir: targetDir,
-            ...(info?.title || parentBinding.title ? { title: info?.title || parentBinding.title } : {}),
+            ...(forkTitle || parentBinding.title ? { title: forkTitle || parentBinding.title } : {}),
+            ...(parentAcpTitle ? { acpTitle: parentAcpTitle } : {}),
+            ...(lockForkTitle ? { titleLocked: true } : {}),
             ...(forked.mode || parentBinding.mode ? { mode: forked.mode || parentBinding.mode } : {}),
             ...(parentBinding.nonPlanMode ? { nonPlanMode: parentBinding.nonPlanMode } : {}),
           })
@@ -650,13 +663,57 @@ export default Plugin.define({
           if (trajectoryId) trajectoryIdByCascade.set(cascadeId, trajectoryId)
           emitSessionBound(sessionID)
         },
-        onTitleDiscovered: ({ sessionID, title }) => {
-          void ctx.session
-            .update({
-              sessionID: sessionID as never,
-              title,
-            })
-            .catch(() => {})
+        onAutoFallbackTitle: ({ sessionID, title }) => {
+          const sid = sessionID.trim()
+          const clean = title.trim()
+          if (sid && clean) {
+            autoFallbackTitleBySession.set(sid, clean)
+          }
+        },
+        onTitleDiscovered: ({ sessionID, title, previousAcpTitle }) => {
+          const sid = sessionID.trim()
+          const nextTitle = title.trim()
+          if (!sid || !nextTitle || isPlaceholderSessionTitle(nextTitle)) return
+          void (async () => {
+            const binding = sessionMap.getBySession(sid)
+            if (binding?.titleLocked) return
+            const info = await interactionHost.getSession(sid).catch(() => undefined)
+            const latestBinding = sessionMap.getBySession(sid)
+            if (latestBinding?.titleLocked) return
+            const currentTitle = info?.title?.trim() || ""
+            const effectivePrevAcp = previousAcpTitle || latestBinding?.acpTitle || undefined
+            const autoFallback = autoFallbackTitleBySession.get(sid)
+            if (
+              !shouldApplyDiscoveredAcpTitle({
+                discoveredTitle: nextTitle,
+                currentOpenCodeTitle: currentTitle || undefined,
+                previousAcpTitle: effectivePrevAcp,
+                autoFallbackTitle: autoFallback,
+                titleLocked: latestBinding?.titleLocked,
+              })
+            ) {
+              if (currentTitle && currentTitle !== nextTitle && !isPlaceholderSessionTitle(currentTitle)) {
+                sessionMap.update(sid, { title: currentTitle, acpTitle: nextTitle, titleLocked: true })
+                autoFallbackTitleBySession.delete(sid)
+                emitSessionBound(sid)
+              }
+              return
+            }
+            pendingPluginTitleBySession.set(sid, nextTitle)
+            try {
+              await ctx.session.update({
+                sessionID: sid as never,
+                title: nextTitle,
+              })
+              autoFallbackTitleBySession.delete(sid)
+              sessionMap.update(sid, { title: nextTitle, acpTitle: nextTitle })
+              emitSessionBound(sid)
+            } catch {
+              if (pendingPluginTitleBySession.get(sid) === nextTitle) {
+                pendingPluginTitleBySession.delete(sid)
+              }
+            }
+          })()
         },
         consumePendingMode: (sessionID) => {
           const pending = pendingModeBySession.get(sessionID)
@@ -713,6 +770,7 @@ export default Plugin.define({
         handleTransportRecovery: (args) => runtime.bridge.current.handleTransportRecovery(args),
         onSessionBound: (info) => runtime.bridge.current.onSessionBound(info),
         onTitleDiscovered: (info) => runtime.bridge.current.onTitleDiscovered(info),
+        onAutoFallbackTitle: (info) => runtime.bridge.current.onAutoFallbackTitle?.(info),
         consumePendingMode: (sessionID) => runtime.bridge.current.consumePendingMode(sessionID),
         onModeChanged: (info) => runtime.bridge.current.onModeChanged(info),
         consumePendingThoughtLevel: (sessionID) => runtime.bridge.current.consumePendingThoughtLevel(sessionID),
@@ -921,6 +979,7 @@ export default Plugin.define({
                 "session.execution.interrupted",
                 "session.forked",
                 "session.deleted",
+                "session.renamed",
                 "session.inbox.enqueued",
               ],
               signal: eventSubAbort.signal,
@@ -945,6 +1004,8 @@ export default Plugin.define({
                 pendingModeBySession.delete(sid)
                 pendingThoughtLevelBySession.delete(sid)
                 activePendingBySession.delete(sid)
+                autoFallbackTitleBySession.delete(sid)
+                pendingPluginTitleBySession.delete(sid)
                 const bound = sessionMap.getBySession(sid)
                 if (bound?.cascadeId) {
                   sessionMap.unbind(sid)
@@ -954,6 +1015,31 @@ export default Plugin.define({
                     void client.closeSession(bound.cascadeId).catch(() => {})
                   }
                 }
+              } else if (event.type === "session.renamed") {
+                const data = event.data as { sessionID?: unknown; title?: unknown } | undefined
+                const sid = String(data?.sessionID || "")
+                const renamedTitle = typeof data?.title === "string" ? data.title.trim() : ""
+                if (!sid || !renamedTitle) continue
+
+                const pendingPlugin = pendingPluginTitleBySession.get(sid)
+                if (pendingPlugin !== undefined) {
+                  pendingPluginTitleBySession.delete(sid)
+                  if (pendingPlugin === renamedTitle) continue
+                }
+
+                const autoFallback = autoFallbackTitleBySession.get(sid)
+                if (autoFallback && autoFallback === renamedTitle) {
+                  continue
+                }
+                autoFallbackTitleBySession.delete(sid)
+
+                const bound = sessionMap.getBySession(sid)
+                if (!bound) continue
+                if (bound.workspaceDir && canonicalizePath(bound.workspaceDir) !== defaultDir) continue
+                if (isPlaceholderSessionTitle(renamedTitle)) continue
+
+                sessionMap.update(sid, { title: renamedTitle, titleLocked: true })
+                emitSessionBound(sid)
               } else if (event.type === "session.forked") {
                 const data = event.data as { sessionID?: unknown; parentID?: unknown } | undefined
                 const sid = String(data?.sessionID || "")
@@ -1127,7 +1213,7 @@ export default Plugin.define({
         (event) => {
           if (event.result) return
           const bound = sessionMap.getBySession(String(event.sessionID))
-          if (bound?.title && bound.title !== "(untitled)") {
+          if (bound?.title && (bound.titleLocked || !isPlaceholderSessionTitle(bound.title))) {
             event.result = bound.title
           }
         },
@@ -1585,12 +1671,20 @@ export default Plugin.define({
                     })
                     .catch(() => {})
                 }
+                const liveTitle =
+                  typeof (existingSession as { title?: unknown }).title === "string"
+                    ? (existingSession as { title: string }).title.trim()
+                    : ""
+                if (liveTitle && liveTitle !== existing.title && !isPlaceholderSessionTitle(liveTitle)) {
+                  sessionMap.update(existing.sessionID, { title: liveTitle, titleLocked: true })
+                }
                 const out: RpcAttachNativeResponse = {
                   sessionID: existing.sessionID,
                   cascadeId,
                   created: false,
                 }
-                if (existing.title) out.title = existing.title
+                const effectiveTitle = liveTitle || existing.title
+                if (effectiveTitle) out.title = effectiveTitle
                 if (typeof existing.lastStepCount === "number") out.stepCount = existing.lastStepCount
                 return out
               }
@@ -1612,10 +1706,11 @@ export default Plugin.define({
               if (snap.currentModelId) syncObservedContextLimit(snap.currentModelId, attachMaxTokens)
             }
 
-            const title =
+            const acpTitle =
               snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled"
-                ? snap.title
-                : `agy ${cascadeId.slice(0, 8)}`
+                ? snap.title.trim()
+                : undefined
+            const title = acpTitle || `agy ${cascadeId.slice(0, 8)}`
             const attachMode = normalizeAcpMode(snap.currentModeId)
             const created = await ctx.session.create({
               title,
@@ -1636,6 +1731,7 @@ export default Plugin.define({
               trajectoryId: snap.trajectoryId || "",
               workspaceDir: targetDir,
               title,
+              ...(acpTitle ? { acpTitle } : {}),
               ...(snap.currentModeId ? { mode: snap.currentModeId } : {}),
               ...(snap.currentModeId && snap.currentModeId !== "plan" ? { nonPlanMode: snap.currentModeId } : {}),
               lastStepCount: snap.totalSteps,
@@ -1713,11 +1809,18 @@ export default Plugin.define({
                     })
                     .catch(() => {})
                 }
+                const liveTitle =
+                  typeof (existingSession as { title?: unknown }).title === "string"
+                    ? (existingSession as { title: string }).title.trim()
+                    : ""
+                if (liveTitle && liveTitle !== existing.title && !isPlaceholderSessionTitle(liveTitle)) {
+                  sessionMap.update(existing.sessionID, { title: liveTitle, titleLocked: true })
+                }
                 const out: RpcHistoryPrepareResponse = {
                   cascadeId,
                   existingSessionID: existing.sessionID,
                   workspaceDir: targetDir,
-                  title: existing.title || `agy ${cascadeId.slice(0, 8)}`,
+                  title: liveTitle || existing.title || `agy ${cascadeId.slice(0, 8)}`,
                   mode: normalizeAcpMode(existing.mode) || "default",
                   modelId,
                   resolvedStatus: "IDLE",
@@ -1850,14 +1953,21 @@ export default Plugin.define({
             }
             const targetDir = resolveDir(req.workspaceDir)
             const mode = normalizeAcpMode(req.mode) || "default"
-            const title = req.title?.trim() || `agy ${cascadeId.slice(0, 8)}`
             const snap = client.getCachedSnapshot(cascadeId)
+            const acpTitle =
+              snap?.title && snap.title !== "(untitled)" && snap.title !== "Untitled"
+                ? snap.title.trim()
+                : req.title?.trim() && !isPlaceholderSessionTitle(req.title)
+                  ? req.title.trim()
+                  : undefined
+            const title = req.title?.trim() || acpTitle || `agy ${cascadeId.slice(0, 8)}`
 
             sessionMap.bind(sessionID, {
               cascadeId,
               trajectoryId: snap?.trajectoryId || trajectoryIdByCascade.get(cascadeId) || cascadeId,
               workspaceDir: targetDir,
               title,
+              ...(acpTitle ? { acpTitle } : {}),
               mode,
               ...(mode !== "plan" ? { nonPlanMode: mode } : {}),
               ...(typeof req.lastStepCount === "number" ? { lastStepCount: req.lastStepCount } : {}),

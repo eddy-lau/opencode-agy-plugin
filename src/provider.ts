@@ -196,7 +196,13 @@ export interface AgyProviderSdkOptions {
   handleProceed?: (args: AgyProviderProceedArgs) => Promise<HandleAgyProceedResult>
   handleTransportRecovery?: (args: AgyProviderTransportRecoveryArgs) => Promise<HandleAgyTransportRecoveryResult>
   onSessionBound?: (info: { sessionID: string; cascadeId: string; trajectoryId: string }) => void
-  onTitleDiscovered?: (info: { sessionID: string; cascadeId: string; title: string }) => void
+  onTitleDiscovered?: (info: {
+    sessionID: string
+    cascadeId: string
+    title: string
+    previousAcpTitle?: string
+  }) => void
+  onAutoFallbackTitle?: (info: { sessionID: string; title: string }) => void
   onModeChanged?: (info: { sessionID: string; cascadeId: string; mode: string }) => void
   consumePendingMode?: (sessionID: string) => string | undefined
   onThoughtLevelChanged?: (info: { sessionID: string; cascadeId: string; thoughtLevel: string }) => void
@@ -742,6 +748,38 @@ export function formatAttachedSessionRecap(
   return lines.join("\n\n")
 }
 
+const OPENCODE_DEFAULT_TITLE_RE =
+  /^(?:New session|Child session)(?:\s*-\s*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/i
+const AGY_PLACEHOLDER_TITLE_RE = /^agy [a-f0-9]{8}$/i
+
+export function isPlaceholderSessionTitle(title: string | undefined | null): boolean {
+  const trimmed = typeof title === "string" ? title.trim() : ""
+  if (!trimmed) return true
+  if (trimmed === "(untitled)" || trimmed === "Untitled" || trimmed === "Antigravity session") {
+    return true
+  }
+  return OPENCODE_DEFAULT_TITLE_RE.test(trimmed) || AGY_PLACEHOLDER_TITLE_RE.test(trimmed)
+}
+
+export function shouldApplyDiscoveredAcpTitle(args: {
+  discoveredTitle: string
+  currentOpenCodeTitle?: string | null
+  previousAcpTitle?: string | null
+  autoFallbackTitle?: string | null
+  titleLocked?: boolean
+}): boolean {
+  const next = args.discoveredTitle.trim()
+  if (!next || isPlaceholderSessionTitle(next)) return false
+  if (args.titleLocked) return false
+
+  const current = typeof args.currentOpenCodeTitle === "string" ? args.currentOpenCodeTitle.trim() : ""
+  if (current === next) return false
+  if (isPlaceholderSessionTitle(current)) return true
+  if (args.autoFallbackTitle && current === args.autoFallbackTitle.trim()) return true
+  if (args.previousAcpTitle && current === args.previousAcpTitle.trim()) return true
+  return false
+}
+
 function deriveFallbackTitle(promptText: string): string {
   const firstLine = promptText.split(/\r?\n/).find((l) => l.trim()) || "Antigravity session"
   return oneLine(firstLine, 60) || "Antigravity session"
@@ -1156,8 +1194,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const promptText = extractUserPrompt(options.prompt)
     if (kind === "title") {
       const bound = sessionID ? this.opts.sessionMap.getBySession(sessionID) : undefined
-      const title =
-        bound?.title && bound.title !== "(untitled)" ? bound.title : deriveFallbackTitle(promptText)
+      const hasBoundTitle = Boolean(
+        bound?.title && (bound.titleLocked || !isPlaceholderSessionTitle(bound.title)),
+      )
+      const title = hasBoundTitle ? bound!.title! : deriveFallbackTitle(promptText)
+      if (!hasBoundTitle && sessionID) {
+        this.opts.onAutoFallbackTitle?.({ sessionID, title })
+      }
       return {
         text: title,
         usage: mapContextMeterUsage(null, promptText.length, title.length, 0),
@@ -1586,9 +1629,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
           closeContentBlocks()
 
           if (sessionID && activeCascadeId && snap) {
+            const currentBinding = opts.sessionMap.getBySession(sessionID)
             const patch: {
               trajectoryId?: string
               title?: string
+              acpTitle?: string
               lastStepCount?: number
               lastMessageCount?: number
             } = {
@@ -1596,7 +1641,15 @@ export class AgyLanguageModel implements LanguageModelV3 {
               lastMessageCount: snap.totalMessages,
             }
             if (snap.trajectoryId) patch.trajectoryId = snap.trajectoryId
-            if (snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled") patch.title = snap.title
+            if (snap.title && snap.title !== "(untitled)" && snap.title !== "Untitled") {
+              patch.acpTitle = snap.title
+              if (
+                !currentBinding?.titleLocked &&
+                (!currentBinding?.title || isPlaceholderSessionTitle(currentBinding.title))
+              ) {
+                patch.title = snap.title
+              }
+            }
             opts.sessionMap.update(sessionID, patch)
           }
 
@@ -1756,6 +1809,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
           let lastNotifiedMode = ""
           let lastNotifiedThoughtLevel = ""
+          let lastNotifiedTitle = ""
           const effectiveSync = iosSync || alreadySteered
           const explicitPendingMode = !effectiveSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
           const explicitPendingThought =
@@ -1782,6 +1836,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
             let preCurrentMode: string | null | undefined = existingBinding?.mode
             lastNotifiedMode = normalizeAcpMode(existingBinding?.mode) || ""
             lastNotifiedThoughtLevel = existingBinding?.thoughtLevel || ""
+            lastNotifiedTitle = existingBinding?.acpTitle || existingBinding?.title || ""
 
             if (boundCascadeId) {
               try {
@@ -2008,7 +2063,6 @@ export class AgyLanguageModel implements LanguageModelV3 {
           const emittedToolMsgFallback = new Set<string>()
           const handledInteractionKeys = new Set<string>()
           const promptedProceedUris = new Set<string>()
-          let lastNotifiedTitle = ""
           let lastObservedMaxTokens = 0
           let sawActivity = iosSync || alreadySteered
           let emittedAssistantOutput = false
@@ -2443,9 +2497,35 @@ export class AgyLanguageModel implements LanguageModelV3 {
               snap.title !== "Untitled" &&
               snap.title !== lastNotifiedTitle
             ) {
+              const currentBinding = opts.sessionMap.getBySession(sessionID)
+              const previousAcpTitle = currentBinding?.acpTitle || lastNotifiedTitle || undefined
               lastNotifiedTitle = snap.title
-              opts.sessionMap.update(sessionID, { title: snap.title, trajectoryId: lastTrajectoryId })
-              opts.onTitleDiscovered?.({ sessionID, cascadeId: activeCascadeId, title: snap.title })
+              if (currentBinding?.titleLocked) {
+                opts.sessionMap.update(sessionID, { acpTitle: snap.title, trajectoryId: lastTrajectoryId })
+              } else if (opts.onTitleDiscovered) {
+                // Record ACP's title only; `onTitleDiscovered` checks OpenCode's live title before
+                // writing `binding.title` or calling `ctx.session.update` so user renames are never reverted.
+                opts.sessionMap.update(sessionID, { acpTitle: snap.title, trajectoryId: lastTrajectoryId })
+                opts.onTitleDiscovered({
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  title: snap.title,
+                  ...(previousAcpTitle ? { previousAcpTitle } : {}),
+                })
+              } else {
+                const patch: { title?: string; acpTitle: string; trajectoryId: string } = {
+                  acpTitle: snap.title,
+                  trajectoryId: lastTrajectoryId,
+                }
+                if (
+                  !currentBinding?.title ||
+                  isPlaceholderSessionTitle(currentBinding.title) ||
+                  (previousAcpTitle && currentBinding.title === previousAcpTitle)
+                ) {
+                  patch.title = snap.title
+                }
+                opts.sessionMap.update(sessionID, patch)
+              }
             }
 
             if (sessionID && snap.currentModeId && snap.currentModeId !== lastNotifiedMode) {
