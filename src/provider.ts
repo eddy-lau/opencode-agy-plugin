@@ -20,6 +20,7 @@ import {
   fileUriToPath,
   formatUnifiedDiff,
   isActionableInteraction,
+  isRecoverableTransportError,
   type AcpPromptBlock,
   type AcpToolDiff,
   type CascadeMessage,
@@ -28,7 +29,11 @@ import {
   type MessagesPayload,
   type PendingInteraction,
 } from "./acp/index.js"
-import type { HandleAgyInteractionResult, HandleAgyProceedResult } from "./interactions.ts"
+import type {
+  HandleAgyInteractionResult,
+  HandleAgyProceedResult,
+  HandleAgyTransportRecoveryResult,
+} from "./interactions.ts"
 import type { SessionMap } from "./session-map.ts"
 import type { TrafficStore } from "./traffic.ts"
 
@@ -175,12 +180,21 @@ export interface AgyProviderProceedArgs {
   signal: AbortSignal
 }
 
+export interface AgyProviderTransportRecoveryArgs {
+  sessionID: string
+  cascadeId: string
+  errorMessage: string
+  model?: string
+  signal: AbortSignal
+}
+
 export interface AgyProviderSdkOptions {
   client: GatewayClient
   sessionMap: SessionMap
   workspaceDir: string
   handleInteraction?: (args: AgyProviderInteractionArgs) => Promise<HandleAgyInteractionResult>
   handleProceed?: (args: AgyProviderProceedArgs) => Promise<HandleAgyProceedResult>
+  handleTransportRecovery?: (args: AgyProviderTransportRecoveryArgs) => Promise<HandleAgyTransportRecoveryResult>
   onSessionBound?: (info: { sessionID: string; cascadeId: string; trajectoryId: string }) => void
   onTitleDiscovered?: (info: { sessionID: string; cascadeId: string; title: string }) => void
   onModeChanged?: (info: { sessionID: string; cascadeId: string; mode: string }) => void
@@ -1366,6 +1380,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     let startTimer: ReturnType<typeof setTimeout> | null = null
     let activeInteraction: { key: string; abort: AbortController } | null = null
     let activeProceed: { uri: string; abort: AbortController } | null = null
+    let activeTransportRecovery: { abort: AbortController } | null = null
     let registeredAbortHandler: (() => void) | null = null
 
     const unregisterSessionAbort = () => {
@@ -1411,6 +1426,12 @@ export class AgyLanguageModel implements LanguageModelV3 {
         if (sessionID && activeCascadeId) {
           opts.onInteractionCleared?.({ sessionID, cascadeId: activeCascadeId, previousKey: `proceed:${prevUri}` })
         }
+      }
+      if (activeTransportRecovery) {
+        try {
+          activeTransportRecovery.abort.abort()
+        } catch {}
+        activeTransportRecovery = null
       }
       if (watcher) {
         try {
@@ -1735,15 +1756,33 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
           let lastNotifiedMode = ""
           let lastNotifiedThoughtLevel = ""
+          const effectiveSync = iosSync || alreadySteered
+          const explicitPendingMode = !effectiveSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
+          const explicitPendingThought =
+            !effectiveSync && sessionID ? opts.consumePendingThoughtLevel?.(sessionID) : undefined
+          const prevSyncedAgent = sessionID ? modeSync.lastAgentBySession.get(sessionID) : undefined
+          const prevSyncedVariant = sessionID ? modeSync.lastVariantBySession.get(sessionID) : undefined
+          let resolvedTurnMode: AcpModeId | undefined
+          let resolvedTurnThought: string | undefined = explicitPendingThought
 
-          try {
+          const resetBaseline = () => {
+            baselineMsgIds.clear()
+            baselineTextLen.clear()
+            baselineThinkingLen.clear()
+            baselineToolKeys.clear()
+            baselinePlanSigs.clear()
+            baselineTotalSteps = 0
+            baselineTotalMessages = 0
+          }
+
+          const startOrResumeTurn = async (): Promise<boolean> => {
+            resetBaseline()
             const existingBinding = sessionID ? opts.sessionMap.getBySession(sessionID) : undefined
             let boundCascadeId = existingBinding?.cascadeId || ""
             let preCurrentMode: string | null | undefined = existingBinding?.mode
             lastNotifiedMode = normalizeAcpMode(existingBinding?.mode) || ""
             lastNotifiedThoughtLevel = existingBinding?.thoughtLevel || ""
 
-            const effectiveSync = iosSync || alreadySteered
             if (boundCascadeId) {
               try {
                 const preSnap = await opts.client.getMessages(boundCascadeId, {
@@ -1779,33 +1818,25 @@ export class AgyLanguageModel implements LanguageModelV3 {
               }
             }
 
-            const explicitPendingMode = !effectiveSync && sessionID ? opts.consumePendingMode?.(sessionID) : undefined
-            const explicitPendingThought =
-              !effectiveSync && sessionID ? opts.consumePendingThoughtLevel?.(sessionID) : undefined
             const desiredMode = !effectiveSync
               ? resolveTurnMode({
                   opencodeAgent,
-                  lastSyncedAgent: sessionID ? modeSync.lastAgentBySession.get(sessionID) : undefined,
+                  lastSyncedAgent: prevSyncedAgent,
                   opencodeVariant,
-                  lastSyncedVariant: sessionID ? modeSync.lastVariantBySession.get(sessionID) : undefined,
+                  lastSyncedVariant: prevSyncedVariant,
                   explicitPendingMode,
                   currentAcpMode: preCurrentMode,
                   preferredNonPlanMode: existingBinding?.nonPlanMode,
                 })
               : undefined
-
-            if (!effectiveSync && sessionID) {
-              if (opencodeAgent) modeSync.lastAgentBySession.set(sessionID, opencodeAgent.toLowerCase())
-              const normVar = normalizeAcpMode(opencodeVariant)
-              modeSync.lastVariantBySession.set(sessionID, normVar || "")
-            }
+            resolvedTurnMode = desiredMode
 
             if (boundCascadeId) {
               activeCascadeId = boundCascadeId
               if (!effectiveSync) {
                 if (promptBlocks.length === 0) {
                   finalize("empty_prompt", null)
-                  return
+                  return false
                 }
                 await opts.client.sendMessage({
                   cascadeId: boundCascadeId,
@@ -1816,6 +1847,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
                   ...(explicitPendingThought ? { thoughtLevel: explicitPendingThought } : {}),
                   queueIfBusy: "auto",
                 })
+                if (sessionID) {
+                  if (opencodeAgent) modeSync.lastAgentBySession.set(sessionID, opencodeAgent.toLowerCase())
+                  const normVar = normalizeAcpMode(opencodeVariant)
+                  modeSync.lastVariantBySession.set(sessionID, normVar || "")
+                }
                 if (explicitPendingThought && sessionID) {
                   lastNotifiedThoughtLevel = explicitPendingThought
                   opts.sessionMap.update(sessionID, { thoughtLevel: explicitPendingThought })
@@ -1837,7 +1873,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
             } else {
               if (effectiveSync || promptBlocks.length === 0) {
                 finalize("empty_prompt", null)
-                return
+                return false
               }
               const created = await opts.client.createSession({
                 workspaceDir,
@@ -1850,6 +1886,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
               activeCascadeId = created.cascadeId
               const resolvedMode = normalizeAcpMode(created.mode) || desiredMode || "default"
               lastNotifiedMode = resolvedMode
+              if (sessionID) {
+                if (opencodeAgent) modeSync.lastAgentBySession.set(sessionID, opencodeAgent.toLowerCase())
+                const normVar = normalizeAcpMode(opencodeVariant)
+                modeSync.lastVariantBySession.set(sessionID, normVar || "")
+              }
               if (explicitPendingThought) lastNotifiedThoughtLevel = explicitPendingThought
               if (promptTrafficEntry) {
                 opts.traffic?.backfillCascadeId(promptTrafficEntry.seq, activeCascadeId)
@@ -1873,6 +1914,74 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 opts.onModeChanged?.({ sessionID, cascadeId: activeCascadeId, mode: resolvedMode })
               }
             }
+            return true
+          }
+
+          let preTurnRecovered = false
+          try {
+            // Layer 1: self-heal a closed/stale client automatically before starting the turn.
+            if (opts.client.isClosed?.() && typeof opts.client.reconnect === "function") {
+              preTurnRecovered = true
+              opts.traffic?.recordAiSdkInteraction({
+                modelId,
+                sessionID,
+                cascadeId: initialBinding?.cascadeId,
+                phase: "waiting",
+                interactionType: "transport_recovery",
+                title: "Reopening closed ACP transport",
+              })
+              await opts.client.reconnect({ cwd: workspaceDir })
+              opts.traffic?.recordAiSdkInteraction({
+                modelId,
+                sessionID,
+                cascadeId: initialBinding?.cascadeId,
+                phase: "resolved",
+                interactionType: "transport_recovery",
+                title: "Reopened ACP transport",
+                summary: "reconnected closed agy acp",
+              })
+            }
+
+            let started = false
+            try {
+              started = await startOrResumeTurn()
+            } catch (firstErr) {
+              // Layer 2a: safe 1x reconnect + retry if transport failed before the prompt even started.
+              if (
+                !preTurnRecovered &&
+                !abortedExternally &&
+                !options.abortSignal?.aborted &&
+                typeof opts.client.reconnect === "function" &&
+                isRecoverableTransportError(firstErr)
+              ) {
+                preTurnRecovered = true
+                const errSummary = firstErr instanceof Error ? firstErr.message : String(firstErr)
+                opts.log?.(`pre-turn ACP transport error (${errSummary}); reconnecting once`)
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId || initialBinding?.cascadeId,
+                  phase: "waiting",
+                  interactionType: "transport_recovery",
+                  title: "Reconnecting agy acp before turn start",
+                  summary: `reconnect · ${oneLine(errSummary, 48)}`,
+                })
+                await opts.client.reconnect({ cwd: workspaceDir })
+                started = await startOrResumeTurn()
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId || initialBinding?.cascadeId,
+                  phase: "resolved",
+                  interactionType: "transport_recovery",
+                  title: "Reconnected agy acp & started turn",
+                  summary: "reconnected · retried prompt",
+                })
+              } else {
+                throw firstErr
+              }
+            }
+            if (!started) return
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             emitText(`[agy error] ${msg}`)
@@ -1895,6 +2004,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
           const emittedThinkingLen = new Map<string, number>()
           const emittedPlanSigs = new Set<string>()
           const emittedErrorIds = new Set<string>()
+          const deferredTransportErrorIds = new Set<string>()
           const emittedToolMsgFallback = new Set<string>()
           const handledInteractionKeys = new Set<string>()
           const promptedProceedUris = new Set<string>()
@@ -1902,6 +2012,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
           let lastObservedMaxTokens = 0
           let sawActivity = iosSync || alreadySteered
           let emittedAssistantOutput = false
+          let emittedRealProgress = false
+          let transportRecoveryAttempted = false
           let lastAgentMsgId = ""
 
           const armStartTimer = () => {
@@ -1909,7 +2021,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
             startTimer = setTimeout(() => {
               startTimer = null
               if (finished || closed) return
-              if (!sawActivity && !lastSnapshot?.isBusy && !lastSnapshot?.pendingInteraction && !activeInteraction) {
+              if (
+                !sawActivity &&
+                !lastSnapshot?.isBusy &&
+                !lastSnapshot?.pendingInteraction &&
+                !activeInteraction &&
+                !activeTransportRecovery
+              ) {
                 finalize("idle_timeout", lastSnapshot)
               }
             }, startTimeoutMs)
@@ -1926,7 +2044,14 @@ export class AgyLanguageModel implements LanguageModelV3 {
               settleTimer = null
               if (finished || closed) return
               const snap = lastSnapshot
-              if (!snap || snap.isBusy || snap.pendingInteraction || activeInteraction || activeProceed) {
+              if (
+                !snap ||
+                snap.isBusy ||
+                snap.pendingInteraction ||
+                activeInteraction ||
+                activeProceed ||
+                activeTransportRecovery
+              ) {
                 return
               }
 
@@ -2043,6 +2168,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 emittedThinkingLen.set(m.id, thinkingText.length)
                 sawActivity = true
                 emittedAssistantOutput = true
+                emittedRealProgress = true
                 emitReasoning(delta)
               }
             }
@@ -2082,6 +2208,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
                   sawActivity = true
                   emittedAssistantOutput = true
+                  emittedRealProgress = true
 
                   if (!tracked.started) {
                     closeContentBlocks()
@@ -2143,6 +2270,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 const summary = m.focusText || m.text || names || `${m.toolCount ?? 1} tool(s)`
                 sawActivity = true
                 emittedAssistantOutput = true
+                emittedRealProgress = true
                 emitInlineNoticeTool("agy_tools", oneLine(summary, 80), { tools: m.toolNames ?? [] }, summary)
               }
               return
@@ -2155,6 +2283,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 emittedPlanSigs.add(sig)
                 sawActivity = true
                 emittedAssistantOutput = true
+                emittedRealProgress = true
                 const todos = m.stepPlan.items.map((item, idx) => ({
                   id: `${m.id}-${idx + 1}`,
                   content: String(item.text || item.title || `Step ${idx + 1}`),
@@ -2196,6 +2325,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 trackedTools.set(key, tracked)
                 sawActivity = true
                 emittedAssistantOutput = true
+                emittedRealProgress = true
                 closeContentBlocks()
                 tracked.started = true
                 tracked.called = true
@@ -2236,6 +2366,18 @@ export class AgyLanguageModel implements LanguageModelV3 {
             // Error message
             if (m.type === "error") {
               if (!baselineMsgIds.has(m.id) && !emittedErrorIds.has(m.id) && m.text) {
+                const canAttemptTransportRecovery =
+                  !transportRecoveryAttempted &&
+                  !activeTransportRecovery &&
+                  !abortedExternally &&
+                  !options.abortSignal?.aborted &&
+                  typeof opts.client.reconnect === "function" &&
+                  isRecoverableTransportError(m.text)
+                if (canAttemptTransportRecovery) {
+                  deferredTransportErrorIds.add(m.id)
+                  sawActivity = true
+                  return
+                }
                 emittedErrorIds.add(m.id)
                 sawActivity = true
                 emittedAssistantOutput = true
@@ -2253,6 +2395,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 emittedTextLen.set(m.id, text.length)
                 sawActivity = true
                 emittedAssistantOutput = true
+                emittedRealProgress = true
                 if (activeTextId && lastAgentMsgId && lastAgentMsgId !== m.id) {
                   closeText()
                 }
@@ -2476,6 +2619,218 @@ export class AgyLanguageModel implements LanguageModelV3 {
                 clearTimeout(settleTimer)
                 settleTimer = null
               }
+              return
+            }
+
+            // Layer 2b / Layer 3: Mid-turn recoverable ACP transport disconnect handling.
+            if (
+              !snap.pendingInteraction &&
+              snap.hasError &&
+              snap.errorMessage &&
+              isRecoverableTransportError(snap.errorMessage) &&
+              !transportRecoveryAttempted &&
+              !activeTransportRecovery &&
+              !abortedExternally &&
+              !options.abortSignal?.aborted &&
+              typeof opts.client.reconnect === "function"
+            ) {
+              transportRecoveryAttempted = true
+              clearTimers()
+              for (const id of deferredTransportErrorIds) emittedErrorIds.add(id)
+              deferredTransportErrorIds.clear()
+              const disconnectMsg = snap.errorMessage
+              const hadRealProgress = emittedRealProgress || effectiveSync || promptBlocks.length === 0
+              const abort = new AbortController()
+              activeTransportRecovery = { abort }
+
+              const runRecovery = async () => {
+                // Close any interrupted in-flight tools cleanly before reconnecting/prompting.
+                for (const t of trackedTools.values()) {
+                  if (!t.finished) {
+                    t.finished = true
+                    emit({
+                      type: "tool-result",
+                      toolCallId: t.callId,
+                      toolName: t.toolName,
+                      result: `${t.title} [interrupted: ${disconnectMsg}]`,
+                      isError: true,
+                      dynamic: true,
+                    })
+                  }
+                }
+                closeContentBlocks()
+                flushStreamTraffic()
+
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  phase: "waiting",
+                  interactionType: "transport_recovery",
+                  title: hadRealProgress
+                    ? "Reconnecting agy acp after mid-turn disconnect"
+                    : "Auto-reconnecting agy acp (pre-output retry)",
+                  summary: `reconnect · ${oneLine(disconnectMsg, 44)}`,
+                })
+
+                try {
+                  await opts.client.reconnect!({ cascadeId: activeCascadeId, cwd: workspaceDir })
+                } catch (reconnectErr) {
+                  if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                  if (finished || closed || abort.signal.aborted) return
+                  const recMsg = reconnectErr instanceof Error ? reconnectErr.message : String(reconnectErr)
+                  opts.traffic?.recordAiSdkInteraction({
+                    modelId,
+                    sessionID,
+                    cascadeId: activeCascadeId,
+                    phase: "error",
+                    interactionType: "transport_recovery",
+                    title: `Reconnect failed: ${recMsg}`,
+                    isError: true,
+                  })
+                  emitText(`\n\n**Error:** ${disconnectMsg} (auto-reconnect failed: ${recMsg})`)
+                  finalize("error", lastSnapshot)
+                  return
+                }
+
+                if (finished || closed || abort.signal.aborted) {
+                  if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                  return
+                }
+
+                // Refresh baseline after reconnect so neither `session/resume` nor `session/load`
+                // replays prior messages or old error banners.
+                const postReconnectSnap = opts.client.getCachedSnapshot(activeCascadeId)
+                if (postReconnectSnap) {
+                  resetBaseline()
+                  emittedTextLen.clear()
+                  emittedThinkingLen.clear()
+                  emittedPlanSigs.clear()
+                  emittedToolMsgFallback.clear()
+                  captureBaseline(postReconnectSnap)
+                  for (const m of postReconnectSnap.messages || []) {
+                    if (m.type === "error") emittedErrorIds.add(m.id)
+                  }
+                }
+                sawActivity = false
+
+                // Layer 2b: Zero tools/output ran before disconnect -> safely retry user's original prompt once.
+                if (!hadRealProgress) {
+                  try {
+                    await opts.client.sendMessage({
+                      cascadeId: activeCascadeId,
+                      text: promptText,
+                      promptBlocks,
+                      ...(explicitModel ? { model: explicitModel } : {}),
+                      ...(resolvedTurnMode ? { mode: resolvedTurnMode } : {}),
+                      ...(resolvedTurnThought ? { thoughtLevel: resolvedTurnThought } : {}),
+                      queueIfBusy: "auto",
+                    })
+                    if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                    if (finished || closed || abort.signal.aborted) return
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: "resolved",
+                      interactionType: "transport_recovery",
+                      title: "Reconnected & retried prompt",
+                      summary: "reconnected · retried original prompt",
+                    })
+                    armStartTimer()
+                    void watcher?.refresh({ forceFull: true }).catch(() => {})
+                    return
+                  } catch (retryErr) {
+                    if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                    if (finished || closed || abort.signal.aborted) return
+                    const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr)
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: "error",
+                      interactionType: "transport_recovery",
+                      title: `Retry failed: ${retryMsg}`,
+                      isError: true,
+                    })
+                    emitText(`\n\n**Error:** ${disconnectMsg} (retry failed: ${retryMsg})`)
+                    finalize("error", lastSnapshot)
+                    return
+                  }
+                }
+
+                // Layer 3: Tools or output already ran -> transport is reconnected & resumed; prompt user interactively.
+                if (opts.handleTransportRecovery && sessionID) {
+                  try {
+                    const res = await opts.handleTransportRecovery({
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      errorMessage: disconnectMsg,
+                      model: explicitModel,
+                      signal: abort.signal,
+                    })
+                    if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: res.cancelled ? "cancelled" : "resolved",
+                      interactionType: "transport_recovery",
+                      title: res.continued
+                        ? res.customPrompt
+                          ? "Reconnected & sent custom reply"
+                          : "Reconnected & continued"
+                        : "Reconnected & paused",
+                    })
+                    if (finished || closed || abort.signal.aborted) return
+                    if (res.continued) {
+                      armStartTimer()
+                      void watcher?.refresh({ forceFull: true }).catch(() => {})
+                      return
+                    }
+                    emitText(
+                      `\n\n_[agy] Disconnected mid-turn (${disconnectMsg}). Reconnected and resumed session — send a message whenever you're ready to continue._`,
+                    )
+                    finalize("transport_reconnected", lastSnapshot)
+                    return
+                  } catch (promptErr) {
+                    if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                    if (finished || closed || abort.signal.aborted) return
+                    const promptMsg = promptErr instanceof Error ? promptErr.message : String(promptErr)
+                    opts.traffic?.recordAiSdkInteraction({
+                      modelId,
+                      sessionID,
+                      cascadeId: activeCascadeId,
+                      phase: "error",
+                      interactionType: "transport_recovery",
+                      title: `Recovery prompt error: ${promptMsg}`,
+                      isError: true,
+                    })
+                    emitText(
+                      `\n\n_[agy] Disconnected mid-turn (${disconnectMsg}). Reconnected and resumed session — send a message to continue._`,
+                    )
+                    finalize("transport_reconnected", lastSnapshot)
+                    return
+                  }
+                }
+
+                if (activeTransportRecovery?.abort === abort) activeTransportRecovery = null
+                if (finished || closed || abort.signal.aborted) return
+                opts.traffic?.recordAiSdkInteraction({
+                  modelId,
+                  sessionID,
+                  cascadeId: activeCascadeId,
+                  phase: "resolved",
+                  interactionType: "transport_recovery",
+                  title: "Reconnected & resumed session",
+                })
+                emitText(
+                  `\n\n**Error:** ${disconnectMsg} _(transport reconnected and session resumed)_`,
+                )
+                finalize("transport_reconnected", lastSnapshot)
+              }
+
+              void (opts.traffic && sessionID ? opts.traffic.runWithSession(sessionID, runRecovery) : runRecovery())
               return
             }
 

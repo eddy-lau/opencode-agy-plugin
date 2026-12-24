@@ -681,6 +681,22 @@ export class AcpTransport {
   }
 
   /**
+   * Reopens a closed or disconnected transport using the current spawn flags
+   * (preserving `--dangerously-skip-permissions`, `--add-dir`, etc.).
+   */
+  async reopen() {
+    if (this.closed) {
+      this.closed = false;
+    }
+    if (this.proc && this.proc.killed) {
+      this.proc = null;
+      this.initialized = false;
+      this.initPromise = null;
+    }
+    return this.ensureConnected();
+  }
+
+  /**
    * Gracefully shuts down the owned `agy acp` subprocess.
    */
   async close() {

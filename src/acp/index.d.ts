@@ -47,6 +47,7 @@ export function classifyAcpError(
   rpcError: { code?: number; message?: string; data?: unknown },
   context?: { method?: string; cascadeId?: string | null }
 ): GatewayError;
+export function isRecoverableTransportError(errOrMessage: unknown): boolean;
 
 export const DEFAULT_AGY_BIN: string;
 export const INTERACTION_TYPES: readonly string[];
@@ -429,6 +430,12 @@ export interface GatewayClient {
   transport: "acp";
   isConnected(): boolean;
   isClosed?(): boolean;
+  reconnect?(opts?: { cascadeId?: string; cwd?: string }): Promise<{
+    ok: boolean;
+    connected: boolean;
+    skipPermissions: boolean;
+    cascadeId: string | null;
+  }>;
   hasActiveTurns?(): boolean;
   onIdle?(listener: () => void): () => void;
   setWireEventListener?(listener: ((event: AcpWireEvent) => void) | null | undefined): void;

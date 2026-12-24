@@ -1,7 +1,7 @@
 export { AcpSessionStore, normalizeAcpModelEntry } from "./acp-state.js";
 export { AcpTransport, buildAcpSpawnArgs } from "./acp-transport.js";
 export { createAcpClient, createGatewayClient } from "./client.js";
-export { AcpError, GatewayError, classifyAcpError } from "./errors.js";
+export { AcpError, GatewayError, classifyAcpError, isRecoverableTransportError } from "./errors.js";
 export {
   INTERACTION_TYPES,
   canonicalizePromptSlash,

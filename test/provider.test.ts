@@ -14,11 +14,14 @@ import {
 import {
   DANGEROUSLY_SKIP_PERMISSIONS_LABEL,
   PROCEED_PLAN_LABEL,
+  RECONNECT_CONTINUE_LABEL,
+  STOP_HERE_LABEL,
   WAIT_FEEDBACK_LABEL,
   buildPermissionQuestionBody,
   extractQuestionAnswers,
   handleAgyInteraction,
   handleAgyProceed,
+  handleAgyTransportRecovery,
   type OpenCodeInteractionHost,
 } from "../src/interactions.ts"
 import { resolveModelContextLimit } from "../src/index.ts"
@@ -2061,5 +2064,467 @@ describe("AgyLanguageModel provider", () => {
     const finish = parts.find((p): p is Extract<LanguageModelV3StreamPart, { type: "finish" }> => p.type === "finish")
     expect(finish?.finishReason.raw).toBe("steered_complete")
     expect(sdk.isTurnActive("ses_steered")).toBe(false)
+  })
+
+  test("handleAgyTransportRecovery handles Reconnect & continue, Stop here, custom write-in, and dismiss", async () => {
+    const sent: Array<{ cascadeId: string; text: string }> = []
+    const client = {
+      sendMessage: async (args: { cascadeId: string; text: string }) => {
+        sent.push({ cascadeId: args.cascadeId, text: args.text })
+        return {
+          cascadeId: args.cascadeId,
+          queued: false,
+          deliveryStrategy: null,
+          model: null,
+          isSlash: false,
+          display: args.text,
+          items: [],
+          clientMessageId: "c1",
+        }
+      },
+    } as unknown as GatewayClient
+
+    const makeHost = (answer: string[] | null): OpenCodeInteractionHost => ({
+      listTools: async () => [
+        {
+          id: "question",
+          execute: async () => (answer ? { answers: [answer] } : {}),
+        },
+      ],
+      getSession: async () => ({ agent: "build" }),
+    })
+
+    const rContinue = await handleAgyTransportRecovery({
+      host: makeHost([RECONNECT_CONTINUE_LABEL]),
+      client,
+      sessionID: "ses_rec",
+      cascadeId: "cas_rec",
+      errorMessage: "ACP transport closed",
+    })
+    expect(rContinue).toEqual({ continued: true })
+
+    const rStop = await handleAgyTransportRecovery({
+      host: makeHost([STOP_HERE_LABEL]),
+      client,
+      sessionID: "ses_rec",
+      cascadeId: "cas_rec",
+      errorMessage: "ACP transport closed",
+    })
+    expect(rStop).toEqual({ continued: false })
+
+    const rCustom = await handleAgyTransportRecovery({
+      host: makeHost(["Check if hermes update finished first"]),
+      client,
+      sessionID: "ses_rec",
+      cascadeId: "cas_rec",
+      errorMessage: "ACP transport closed",
+    })
+    expect(rCustom).toEqual({ continued: true, customPrompt: "Check if hermes update finished first" })
+
+    const rDismiss = await handleAgyTransportRecovery({
+      host: makeHost(null),
+      client,
+      sessionID: "ses_rec",
+      cascadeId: "cas_rec",
+      errorMessage: "ACP transport closed",
+    })
+    expect(rDismiss).toEqual({ continued: false, cancelled: true })
+
+    expect(sent).toEqual([
+      { cascadeId: "cas_rec", text: "Continue." },
+      { cascadeId: "cas_rec", text: "Check if hermes update finished first" },
+    ])
+  })
+
+  test("Layer 1 & 2a: auto-reopens closed client and retries once on pre-turn transport error", async () => {
+    const hub = makeFakeWatcherHub()
+    const map = new SessionMap({ filePath: tempMapPath("layer1-2a") })
+    map.bind("ses_rec_1", {
+      cascadeId: "cas-rec-1",
+      trajectoryId: "cas-rec-1",
+      workspaceDir: "/tmp/repo",
+      mode: "default",
+    })
+
+    let closed = true
+    let sendAttempts = 0
+    const reconnectCalls: any[] = []
+    const idleSnap = normalizeMessagesPayload({
+      cascadeId: "cas-rec-1",
+      trajectoryId: "cas-rec-1",
+      status: "IDLE",
+      messages: [],
+    })
+
+    const client = {
+      isClosed: () => closed,
+      reconnect: async (args?: any) => {
+        reconnectCalls.push(args || {})
+        closed = false
+        return { ok: true, connected: true, skipPermissions: false, cascadeId: args?.cascadeId ?? null }
+      },
+      getCachedSnapshot: () => idleSnap,
+      getMessages: async () => idleSnap,
+      sendMessage: async (args: any) => {
+        sendAttempts += 1
+        if (sendAttempts === 1) {
+          throw new Error("agy acp stdin is not writable")
+        }
+        return {
+          cascadeId: args.cascadeId,
+          queued: false,
+          deliveryStrategy: null,
+          model: null,
+          isSlash: false,
+          display: args.text,
+          items: [],
+          clientMessageId: "c1",
+        }
+      },
+    } as unknown as GatewayClient
+
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      createWatcherFn: hub.createWatcherFn,
+      settleMs: 15,
+      emptySettleMs: 15,
+    })
+
+    // First turn: closed client triggers Layer 1 reconnect (reopens closed transport before start)
+    // Next turn: closed=false, sendMessage fails once with stdin error -> Layer 2a reconnects + retries!
+    closed = false
+    const { stream } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hello after crash" }] }],
+      headers: { "x-agy-session": "ses_rec_1", "x-agy-kind": "primary" },
+    })
+
+    const parts: LanguageModelV3StreamPart[] = []
+    const drain = (async () => {
+      const reader = stream.getReader()
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        parts.push(value)
+      }
+    })()
+
+    await new Promise((r) => setTimeout(r, 20))
+    hub.push("cas-rec-1", {
+      status: "IDLE",
+      isWorking: false,
+      messages: [{ id: "a-ok", type: "agent", text: "Recovered pre-turn!" }],
+    })
+    await drain
+
+    expect(reconnectCalls).toHaveLength(1)
+    expect(sendAttempts).toBe(2)
+    const text = parts
+      .filter((p): p is Extract<LanguageModelV3StreamPart, { type: "text-delta" }> => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("")
+    expect(text).toBe("Recovered pre-turn!")
+
+    // Layer 1 check: closed=true triggers proactive reconnect before getMessages
+    closed = true
+    const { stream: stream2 } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "After explicit close" }] }],
+      headers: { "x-agy-session": "ses_rec_1", "x-agy-kind": "primary" },
+    })
+    const drain2 = (async () => {
+      const reader = stream2.getReader()
+      while (!(await reader.read()).done) {}
+    })()
+    await new Promise((r) => setTimeout(r, 20))
+    hub.push("cas-rec-1", {
+      status: "IDLE",
+      isWorking: false,
+      messages: [{ id: "a-ok-2", type: "agent", text: "Reopened!" }],
+    })
+    await drain2
+    expect(reconnectCalls).toHaveLength(2)
+    expect(closed).toBe(false)
+  })
+
+  test("Layer 2b: mid-turn ACP transport closed before any tool/output auto-reconnects and retries original prompt silently", async () => {
+    const hub = makeFakeWatcherHub()
+    const map = new SessionMap({ filePath: tempMapPath("layer2b") })
+    map.bind("ses_rec_2b", {
+      cascadeId: "cas-rec-2b",
+      trajectoryId: "cas-rec-2b",
+      workspaceDir: "/tmp/repo",
+      mode: "default",
+    })
+
+    const sendTexts: string[] = []
+    const reconnectCalls: any[] = []
+    let latestSnap = normalizeMessagesPayload({
+      cascadeId: "cas-rec-2b",
+      trajectoryId: "cas-rec-2b",
+      status: "IDLE",
+      messages: [],
+    })
+
+    const client = {
+      isClosed: () => false,
+      reconnect: async (args?: any) => {
+        reconnectCalls.push(args || {})
+        latestSnap = normalizeMessagesPayload({
+          cascadeId: "cas-rec-2b",
+          trajectoryId: "cas-rec-2b",
+          status: "IDLE",
+          messages: [{ id: "err-1", type: "error", text: "ACP transport closed" }],
+        })
+        return { ok: true, connected: true, skipPermissions: false, cascadeId: "cas-rec-2b" }
+      },
+      getCachedSnapshot: () => latestSnap,
+      getMessages: async () => latestSnap,
+      sendMessage: async (args: any) => {
+        sendTexts.push(args.text)
+        return {
+          cascadeId: args.cascadeId,
+          queued: false,
+          deliveryStrategy: null,
+          model: null,
+          isSlash: false,
+          display: args.text,
+          items: [],
+          clientMessageId: `c-${sendTexts.length}`,
+        }
+      },
+    } as unknown as GatewayClient
+
+    let recoveryPromptCalled = false
+    const sdk = createAgyProviderSdk({
+      client,
+      sessionMap: map,
+      workspaceDir: "/tmp/repo",
+      createWatcherFn: hub.createWatcherFn,
+      handleTransportRecovery: async () => {
+        recoveryPromptCalled = true
+        return { continued: false }
+      },
+      settleMs: 15,
+      emptySettleMs: 15,
+    })
+
+    const { stream } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Check git status" }] }],
+      headers: { "x-agy-session": "ses_rec_2b", "x-agy-kind": "primary" },
+    })
+
+    const parts: LanguageModelV3StreamPart[] = []
+    const drain = (async () => {
+      const reader = stream.getReader()
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        parts.push(value)
+      }
+    })()
+
+    await new Promise((r) => setTimeout(r, 20))
+    // Disconnect BEFORE any assistant output or tool calls
+    hub.push("cas-rec-2b", {
+      status: "ERROR",
+      resolvedStatus: "ERROR",
+      isWorking: false,
+      hasError: true,
+      errorMessage: "ACP transport closed",
+      messages: [
+        { id: "u-1", type: "user", text: "Check git status" },
+        { id: "err-1", type: "error", text: "ACP transport closed" },
+      ],
+    })
+
+    await new Promise((r) => setTimeout(r, 30))
+    // Reconnected and retried -> push clean reply
+    hub.push("cas-rec-2b", {
+      status: "IDLE",
+      isWorking: false,
+      messages: [
+        { id: "err-1", type: "error", text: "ACP transport closed" },
+        { id: "a-after", type: "agent", text: "Working tree clean." },
+      ],
+    })
+    await drain
+
+    expect(recoveryPromptCalled).toBe(false)
+    expect(reconnectCalls).toEqual([{ cascadeId: "cas-rec-2b", cwd: "/tmp/repo" }])
+    expect(sendTexts).toEqual(["Check git status", "Check git status"])
+    const text = parts
+      .filter((p): p is Extract<LanguageModelV3StreamPart, { type: "text-delta" }> => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("")
+    expect(text).toBe("Working tree clean.")
+    expect(text).not.toContain("ACP transport closed")
+  })
+
+  test("Layer 3: mid-turn disconnect after tools/output reconnects and prompts interactively (continue vs stop)", async () => {
+    const runScenario = async (choice: "continue" | "stop") => {
+      const hub = makeFakeWatcherHub()
+      const map = new SessionMap({ filePath: tempMapPath(`layer3-${choice}`) })
+      map.bind(`ses_l3_${choice}`, {
+        cascadeId: `cas-l3-${choice}`,
+        trajectoryId: `cas-l3-${choice}`,
+        workspaceDir: "/tmp/repo",
+        mode: "default",
+      })
+
+      const sendTexts: string[] = []
+      const reconnectCalls: any[] = []
+      const cid = `cas-l3-${choice}`
+      let latestSnap = normalizeMessagesPayload({
+        cascadeId: cid,
+        trajectoryId: cid,
+        status: "IDLE",
+        messages: [],
+      })
+
+      const client = {
+        isClosed: () => false,
+        reconnect: async (args?: any) => {
+          reconnectCalls.push(args || {})
+          latestSnap = normalizeMessagesPayload({
+            cascadeId: cid,
+            trajectoryId: cid,
+            status: "IDLE",
+            messages: [
+              { id: "a-before", type: "agent", text: "Running hermes update..." },
+              { id: "err-mid", type: "error", text: "ACP transport closed" },
+            ],
+          })
+          return { ok: true, connected: true, skipPermissions: true, cascadeId: cid }
+        },
+        getCachedSnapshot: () => latestSnap,
+        getMessages: async () => latestSnap,
+        sendMessage: async (args: any) => {
+          sendTexts.push(args.text)
+          return {
+            cascadeId: args.cascadeId,
+            queued: false,
+            deliveryStrategy: null,
+            model: null,
+            isSlash: false,
+            display: args.text,
+            items: [],
+            clientMessageId: `c-${sendTexts.length}`,
+          }
+        },
+      } as unknown as GatewayClient
+
+      const recoveryPrompts: string[] = []
+      const sdk = createAgyProviderSdk({
+        client,
+        sessionMap: map,
+        workspaceDir: "/tmp/repo",
+        createWatcherFn: hub.createWatcherFn,
+        handleTransportRecovery: async ({ errorMessage, cascadeId }) => {
+          recoveryPrompts.push(errorMessage)
+          if (choice === "continue") {
+            await client.sendMessage({ cascadeId, text: "Continue.", queueIfBusy: "auto" })
+            return { continued: true }
+          }
+          return { continued: false }
+        },
+        settleMs: 15,
+        emptySettleMs: 15,
+      })
+
+      const { stream } = await sdk.languageModel(AGY_DEFAULT_MODEL_ID).doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "Update hermes" }] }],
+        headers: { "x-agy-session": `ses_l3_${choice}`, "x-agy-kind": "primary" },
+      })
+
+      const parts: LanguageModelV3StreamPart[] = []
+      const drain = (async () => {
+        const reader = stream.getReader()
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          parts.push(value)
+        }
+      })()
+
+      await new Promise((r) => setTimeout(r, 20))
+      // Real progress emitted (in-flight shell tool + assistant text)
+      hub.push(cid, {
+        status: "RUNNING",
+        isWorking: true,
+        messages: [
+          {
+            id: "t-1",
+            type: "tools",
+            toolDetails: [
+              { stepIndex: 1, name: "run_command", kind: "execute", status: "in_progress", summary: "hermes update --yes" },
+            ],
+          },
+          { id: "a-before", type: "agent", text: "Running hermes update..." },
+        ],
+      })
+
+      await new Promise((r) => setTimeout(r, 15))
+      // Mid-turn transport disconnect!
+      hub.push(cid, {
+        status: "ERROR",
+        resolvedStatus: "ERROR",
+        isWorking: false,
+        hasError: true,
+        errorMessage: "ACP transport closed",
+        messages: [
+          {
+            id: "t-1",
+            type: "tools",
+            toolDetails: [
+              { stepIndex: 1, name: "run_command", kind: "execute", status: "in_progress", summary: "hermes update --yes" },
+            ],
+          },
+          { id: "a-before", type: "agent", text: "Running hermes update..." },
+          { id: "err-mid", type: "error", text: "ACP transport closed" },
+        ],
+      })
+
+      if (choice === "continue") {
+        await new Promise((r) => setTimeout(r, 30))
+        hub.push(cid, {
+          status: "IDLE",
+          isWorking: false,
+          messages: [
+            { id: "a-before", type: "agent", text: "Running hermes update..." },
+            { id: "err-mid", type: "error", text: "ACP transport closed" },
+            { id: "a-continued", type: "agent", text: "Verified v1.1.0 is running!" },
+          ],
+        })
+      }
+
+      await drain
+      const text = parts
+        .filter((p): p is Extract<LanguageModelV3StreamPart, { type: "text-delta" }> => p.type === "text-delta")
+        .map((p) => p.delta)
+        .join("")
+      const toolResults = parts.filter(
+        (p): p is Extract<LanguageModelV3StreamPart, { type: "tool-result" }> => p.type === "tool-result",
+      )
+      const finish = parts.find((p): p is Extract<LanguageModelV3StreamPart, { type: "finish" }> => p.type === "finish")
+      return { text, toolResults, finish, sendTexts, reconnectCalls, recoveryPrompts }
+    }
+
+    const cont = await runScenario("continue")
+    expect(cont.reconnectCalls).toEqual([{ cascadeId: "cas-l3-continue", cwd: "/tmp/repo" }])
+    expect(cont.recoveryPrompts).toEqual(["ACP transport closed"])
+    expect(cont.sendTexts).toEqual(["Update hermes", "Continue."])
+    expect(cont.toolResults.some((t) => t.isError && String(t.result).includes("interrupted: ACP transport closed"))).toBe(true)
+    expect(cont.text).toContain("Running hermes update...")
+    expect(cont.text).toContain("Verified v1.1.0 is running!")
+    // Original text must NOT be duplicated after reconnect
+    expect(cont.text.split("Running hermes update...").length - 1).toBe(1)
+
+    const stopped = await runScenario("stop")
+    expect(stopped.reconnectCalls).toEqual([{ cascadeId: "cas-l3-stop", cwd: "/tmp/repo" }])
+    expect(stopped.recoveryPrompts).toEqual(["ACP transport closed"])
+    expect(stopped.sendTexts).toEqual(["Update hermes"])
+    expect(stopped.text).toContain("Reconnected and resumed session")
+    expect(stopped.finish?.finishReason.raw).toBe("transport_reconnected")
   })
 })

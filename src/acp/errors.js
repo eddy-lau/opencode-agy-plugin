@@ -101,3 +101,37 @@ export function classifyAcpError(rpcError, context = {}) {
     }
   );
 }
+
+const RECOVERABLE_TRANSPORT_RE =
+  /ACP transport closed|ACP client has been closed|agy acp exited|agy acp stdin is not writable|agy acp process error/i;
+const UNRECOVERABLE_BINARY_RE = /binary not found|ENOENT/i;
+
+/**
+ * Returns true when an error or disconnect message represents a recoverable
+ * `agy acp` subprocess/stdio transport failure (as opposed to missing binary,
+ * auth, not-found, validation, or application RPC errors).
+ *
+ * @param {unknown} errOrMessage
+ */
+export function isRecoverableTransportError(errOrMessage) {
+  if (!errOrMessage) return false;
+  const msg =
+    typeof errOrMessage === "string"
+      ? errOrMessage
+      : String(errOrMessage?.message || errOrMessage || "");
+  if (!msg || UNRECOVERABLE_BINARY_RE.test(msg)) return false;
+  if (typeof errOrMessage === "object") {
+    const code = String(errOrMessage.code || "");
+    if (
+      code === "auth_required" ||
+      code === "not_found" ||
+      code === "invalid_params" ||
+      code === "method_not_found" ||
+      code === "busy" ||
+      code === "timeout"
+    ) {
+      return false;
+    }
+  }
+  return RECOVERABLE_TRANSPORT_RE.test(msg);
+}

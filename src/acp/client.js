@@ -1459,6 +1459,29 @@ export function createAcpClient(options = {}) {
     transport.terminateSync();
   }
 
+  /**
+   * Reopens a closed or crashed `agy acp` subprocess (preserving current flags
+   * such as `--dangerously-skip-permissions`) and optionally resumes `cascadeId`.
+   *
+   * @param {{ cascadeId?: string, cwd?: string }} [opts]
+   */
+  async function reconnect({ cascadeId, cwd } = {}) {
+    await transport.reopen();
+    if (cascadeId) {
+      const sess = await ensureSessionLoaded(cascadeId, { cwd, preferResume: true });
+      if (sess) {
+        sess.lastError = null;
+        store._emitUpdate(cascadeId);
+      }
+    }
+    return {
+      ok: true,
+      connected: transport.isConnected(),
+      skipPermissions: Boolean(transport.dangerouslySkipPermissions),
+      cascadeId: cascadeId || null,
+    };
+  }
+
   async function close() {
     pendingSkipPermissions = null;
     settingsReloadPending = false;
@@ -1472,6 +1495,7 @@ export function createAcpClient(options = {}) {
     transport: "acp",
     isConnected,
     isClosed,
+    reconnect,
     hasActiveTurns,
     onIdle,
     setWireEventListener,

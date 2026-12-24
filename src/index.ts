@@ -12,6 +12,7 @@ import {
 import {
   handleAgyInteraction,
   handleAgyProceed,
+  handleAgyTransportRecovery,
   type OpenCodeInteractionHost,
 } from "./interactions.ts"
 import { convertOpenCodeMcpConfigsToAcp } from "./mcp.ts"
@@ -420,6 +421,7 @@ export default Plugin.define({
       isSubagentSession: (sessionID: string) => Promise<boolean>
       handleInteraction: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleInteraction"]>
       handleProceed: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleProceed"]>
+      handleTransportRecovery: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleTransportRecovery"]>
       onSessionBound: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onSessionBound"]>
       onTitleDiscovered: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onTitleDiscovered"]>
       consumePendingMode: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["consumePendingMode"]>
@@ -634,6 +636,16 @@ export default Plugin.define({
             model: args.model,
             signal: args.signal,
           }),
+        handleTransportRecovery: (args) =>
+          handleAgyTransportRecovery({
+            host: interactionHost,
+            client,
+            sessionID: args.sessionID,
+            cascadeId: args.cascadeId,
+            errorMessage: args.errorMessage,
+            model: args.model,
+            signal: args.signal,
+          }),
         onSessionBound: ({ sessionID, cascadeId, trajectoryId }) => {
           if (trajectoryId) trajectoryIdByCascade.set(cascadeId, trajectoryId)
           emitSessionBound(sessionID)
@@ -698,6 +710,7 @@ export default Plugin.define({
         isSubagentSession: (sessionID) => runtime.bridge.current.isSubagentSession(sessionID),
         handleInteraction: (args) => runtime.bridge.current.handleInteraction(args),
         handleProceed: (args) => runtime.bridge.current.handleProceed(args),
+        handleTransportRecovery: (args) => runtime.bridge.current.handleTransportRecovery(args),
         onSessionBound: (info) => runtime.bridge.current.onSessionBound(info),
         onTitleDiscovered: (info) => runtime.bridge.current.onTitleDiscovered(info),
         consumePendingMode: (sessionID) => runtime.bridge.current.consumePendingMode(sessionID),

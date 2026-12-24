@@ -8,6 +8,8 @@ import { derivePersistRule, persistAgyPermissionAllowRule } from "./permissions.
 
 export const PROCEED_PLAN_LABEL = "Proceed with plan"
 export const WAIT_FEEDBACK_LABEL = "Wait (reply with feedback)"
+export const RECONNECT_CONTINUE_LABEL = "Reconnect & continue"
+export const STOP_HERE_LABEL = "Stop here"
 export const DANGEROUSLY_SKIP_PERMISSIONS_LABEL = "⚠ Dangerously skip permissions"
 export const DANGEROUSLY_SKIP_PERMISSIONS_DESCRIPTION =
   "Restart agy acp with --dangerously-skip-permissions and continue immediately"
@@ -87,6 +89,22 @@ export interface HandleAgyProceedResult {
   proceeded: boolean
   cancelled?: boolean
   feedback?: string
+}
+
+export interface HandleAgyTransportRecoveryInput {
+  host: OpenCodeInteractionHost
+  client: GatewayClient
+  sessionID: string
+  cascadeId: string
+  errorMessage: string
+  model?: string
+  signal?: AbortSignal
+}
+
+export interface HandleAgyTransportRecoveryResult {
+  continued: boolean
+  cancelled?: boolean
+  customPrompt?: string
 }
 
 export function pickDefaultAllowOption(pi: PendingInteraction): InteractionOption | null {
@@ -861,4 +879,70 @@ export async function handleAgyProceed(input: HandleAgyProceedInput): Promise<Ha
     queueIfBusy: "auto",
   })
   return { proceeded: true, feedback: first }
+}
+
+/**
+ * Prompts the user interactively via OpenCode's native `question` UI after an
+ * unexpected mid-turn `agy acp` disconnect has already reconnected and resumed
+ * the session. Keeps continuing strictly user-driven so non-idempotent tools are
+ * never silently re-executed.
+ */
+export async function handleAgyTransportRecovery(
+  input: HandleAgyTransportRecoveryInput,
+): Promise<HandleAgyTransportRecoveryResult> {
+  const { host, client, sessionID, cascadeId, errorMessage, model, signal } = input
+  if (signal?.aborted) return { continued: false, cancelled: true }
+
+  const reasonBlock = formatBoundedQuestionBlock(errorMessage || "ACP transport closed", {
+    maxLines: 3,
+    headLines: 2,
+    tailLines: 1,
+    maxChars: 240,
+  })
+
+  const prompt: OpenCodeQuestionPrompt = {
+    header: "ACP reconnected",
+    question:
+      `Antigravity (agy acp) disconnected mid-turn:\n${reasonBlock}\n\n` +
+      `Transport has been reconnected and this session resumed. Continue where it left off?`,
+    options: [
+      {
+        label: RECONNECT_CONTINUE_LABEL,
+        description: 'Send "Continue." on the resumed agy session',
+      },
+      {
+        label: STOP_HERE_LABEL,
+        description: "Keep session reconnected and idle so you can inspect or reply",
+      },
+    ],
+  }
+
+  const outcome = await runNativeQuestionTool(host, sessionID, [prompt], signal)
+  if (outcome.status !== "answered" || signal?.aborted) {
+    return { continued: false, cancelled: true }
+  }
+
+  const first = (outcome.answers[0] ?? []).map((s) => s.trim()).filter(Boolean)[0]
+  if (!first || first === STOP_HERE_LABEL) {
+    return { continued: false }
+  }
+
+  if (first === RECONNECT_CONTINUE_LABEL) {
+    await client.sendMessage({
+      cascadeId,
+      text: "Continue.",
+      ...(model ? { model } : {}),
+      queueIfBusy: "auto",
+    })
+    return { continued: true }
+  }
+
+  // Custom typed instruction via OpenCode's native write-in input.
+  await client.sendMessage({
+    cascadeId,
+    text: first,
+    ...(model ? { model } : {}),
+    queueIfBusy: "auto",
+  })
+  return { continued: true, customPrompt: first }
 }

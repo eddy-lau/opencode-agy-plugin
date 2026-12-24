@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  GatewayError,
   buildAcpSpawnArgs,
   canonicalizePromptSlash,
   classifyAcpError,
@@ -14,6 +15,7 @@ import {
   cwdMatches,
   formatUnifiedDiff,
   interactionDedupKey,
+  isRecoverableTransportError,
   mergeIncrementalMessages,
   normalizeMessagesPayload,
   normalizeModelsPayload,
@@ -2011,5 +2013,88 @@ describe("official agy acp client & push watcher", () => {
     unsubIdle();
     await client.close();
     expect(client.isClosed()).toBe(true);
+  });
+
+  test("reconnect() reopens a closed transport preserving --dangerously-skip-permissions and resumes the session", async () => {
+    let resumeCalls = 0;
+    const harness = createMockAcpHarness({
+      initialize: async () => ({
+        protocolVersion: 1,
+        agentInfo: { name: "Antigravity ACP Server", version: "1.6.2" },
+        agentCapabilities: { sessionCapabilities: { resume: {} } },
+        authMethods: [],
+      }),
+      "session/new": async () => ({
+        sessionId: "sess-reopen-8888",
+        models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+        modes: { currentModeId: "default", availableModes: [] },
+      }),
+      "session/resume": async (params) => {
+        resumeCalls += 1;
+        return {
+          sessionId: params.sessionId,
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/prompt": async (_params, { push }) => {
+        push({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "sess-reopen-8888",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Recovered cleanly!" },
+              messageId: "m-rec",
+            },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const client = createAcpClient({
+      agyBin: "/usr/local/bin/agy",
+      spawnFn: harness.spawnFn,
+      dangerouslySkipPermissions: true,
+    });
+    const created = await client.createSession({ workspaceDir: "/tmp" });
+    await client.close();
+    expect(client.isClosed()).toBe(true);
+
+    // Direct ensureConnected/sendMessage stays rejected while closed, whereas reconnect() reopens cleanly
+    await expect(client.sendMessage({ cascadeId: created.cascadeId, text: "fail" })).rejects.toMatchObject({
+      message: "ACP client has been closed",
+    });
+
+    const rec = await client.reconnect({ cascadeId: created.cascadeId, cwd: "/tmp" });
+    expect(rec).toEqual({
+      ok: true,
+      connected: true,
+      skipPermissions: true,
+      cascadeId: created.cascadeId,
+    });
+    expect(client.isClosed()).toBe(false);
+    expect(resumeCalls).toBe(1);
+    // Preserved --dangerously-skip-permissions across reopen
+    expect(harness.spawnCalls.map((c) => c.args)).toEqual([
+      ["acp", "--dangerously-skip-permissions"],
+      ["acp", "--dangerously-skip-permissions"],
+    ]);
+
+    await client.sendMessage({ cascadeId: created.cascadeId, text: "Continue.", waitForCompletion: true });
+    expect(client.getCachedSnapshot(created.cascadeId)?.messages.some((m) => m.text === "Recovered cleanly!")).toBe(true);
+
+    // Verify transport error classifier
+    expect(isRecoverableTransportError("ACP transport closed")).toBe(true);
+    expect(isRecoverableTransportError(new GatewayError("ACP client has been closed", { code: "unreachable" }))).toBe(true);
+    expect(isRecoverableTransportError("agy acp exited (code=1, signal=null)")).toBe(true);
+    expect(isRecoverableTransportError("agy acp stdin is not writable")).toBe(true);
+    expect(isRecoverableTransportError("Antigravity CLI binary not found: `agy` (ENOENT)")).toBe(false);
+    expect(isRecoverableTransportError(new GatewayError("ACP transport closed", { code: "auth_required" }))).toBe(false);
+    expect(isRecoverableTransportError(new GatewayError("Session not found", { code: "not_found" }))).toBe(false);
+
+    await client.close();
   });
 });
