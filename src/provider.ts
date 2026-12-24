@@ -209,6 +209,8 @@ export interface AgyProviderSdkOptions {
   isSubagentSession?: (sessionID: string) => Promise<boolean>
   /** Awaits any in-flight `session/fork` binding for `sessionID` before opening a turn. */
   awaitPendingFork?: (sessionID: string) => Promise<void>
+  /** Optional shared sync state (e.g. pooled across hot reloads so in-flight turns remain steerable/abortable). */
+  sharedSyncState?: SharedModeSyncState
   createWatcherFn?: typeof createCascadeWatcher
   activePollMs?: number
   idlePollMs?: number
@@ -1076,7 +1078,7 @@ function mapPlanStatus(raw: string | undefined): "pending" | "in_progress" | "co
 }
 
 export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProviderSdk {
-  const sharedSyncState: SharedModeSyncState = {
+  const sharedSyncState: SharedModeSyncState = options.sharedSyncState ?? {
     lastAgentBySession: new Map(),
     lastVariantBySession: new Map(),
     activeAbortBySession: new Map(),
@@ -1097,7 +1099,7 @@ export function createAgyProviderSdk(options: AgyProviderSdkOptions): AgyProvide
   }
 }
 
-interface SharedModeSyncState {
+export interface SharedModeSyncState {
   lastAgentBySession: Map<string, string>
   lastVariantBySession: Map<string, string>
   activeAbortBySession: Map<string, () => void>

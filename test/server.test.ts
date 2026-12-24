@@ -7,7 +7,12 @@ import {
 import { registerLiveAgySdk } from "../src/index.ts"
 import { convertOpenCodeMcpConfigsToAcp } from "../src/mcp.ts"
 import type { AgyProviderSdk } from "../src/provider.ts"
+import { TrafficStore } from "../src/traffic.ts"
 import { buildOpenCodeImportPayload } from "../src/ui/history-import.ts"
+import {
+  buildWorkspaceConfigKey,
+  createWorkspaceRuntimePool,
+} from "../src/workspace-pool.ts"
 
 describe("opencode-agy-plugin server DTO sanitization", () => {
   test("sanitizeStatusForRpc normalizes gateway status and counts", () => {
@@ -196,6 +201,284 @@ describe("registerLiveAgySdk", () => {
     } finally {
       reg2.unregister()
     }
+  })
+
+  test("keeps a workspace on its own pooled SDK during a multi-workspace reload gap", async () => {
+    const calls: string[] = []
+    const makeStubSdk = (tag: string): AgyProviderSdk => {
+      const makeModel = (modelId: string) =>
+        ({
+          specificationVersion: "v3" as const,
+          provider: "agy",
+          modelId,
+          supportedUrls: {},
+          async doGenerate() {
+            calls.push(`generate:${tag}:${modelId}`)
+            return {} as any
+          },
+          async doStream() {
+            calls.push(`stream:${tag}:${modelId}`)
+            return { stream: new ReadableStream() } as any
+          },
+        }) as any
+      return {
+        languageModel: makeModel,
+        chat: makeModel,
+        abortSessionTurn: () => false,
+        isTurnActive: () => false,
+      }
+    }
+
+    const regA = registerLiveAgySdk("/tmp/reload-gap-ws-a", makeStubSdk("wsA"))
+    const regB = registerLiveAgySdk("/tmp/reload-gap-ws-b", makeStubSdk("wsB"))
+    try {
+      const cachedModelA = regA.proxy.languageModel("default")
+      // Workspace A unregisters transiently before its reloaded setup() re-registers; Workspace B is still registered.
+      regA.unregister()
+      await cachedModelA.doStream({ prompt: [], headers: { "x-agy-workspace": "/tmp/reload-gap-ws-a" } } as any)
+      // Must NOT jump to wsB!
+      expect(calls).toEqual(["stream:wsA:default"])
+    } finally {
+      regB.unregister()
+    }
+  })
+})
+
+describe("WorkspaceRuntimePool (hot-reload survival without ACP transport closed)", () => {
+  function makeFakeClient(tag: string) {
+    let busy = false
+    let closed = false
+    let closeCount = 0
+    let mcpSource: any = undefined
+    const idleListeners = new Set<() => void>()
+
+    const client: any = {
+      tag,
+      agyBin: "/usr/local/bin/agy",
+      transport: "acp",
+      isConnected: () => !closed,
+      isClosed: () => closed,
+      hasActiveTurns: () => busy,
+      onIdle(fn: () => void) {
+        idleListeners.add(fn)
+        return () => idleListeners.delete(fn)
+      },
+      setMcpServersSource(src: any) {
+        mcpSource = src
+      },
+      getMcpSource: () => mcpSource,
+      setBusy(next: boolean) {
+        busy = next
+        if (!busy) {
+          for (const fn of [...idleListeners]) fn()
+        }
+      },
+      async close() {
+        closeCount += 1
+        closed = true
+        busy = false
+      },
+      getCloseCount: () => closeCount,
+    }
+    return client
+  }
+
+  test("reuses live ACP client across plugin reload without closing an active turn and rebinds bridge + traffic", async () => {
+    const pool = createWorkspaceRuntimePool({ graceCloseMs: 60 })
+    let createdCount = 0
+    const emitted1: string[] = []
+    const emitted2: string[] = []
+    const cfgKey = buildWorkspaceConfigKey({ workspaceDir: "/tmp/pool-ws-1", acpCodeStamp: "v1" })
+
+    const acq1 = pool.acquire({
+      workspaceDir: "/tmp/pool-ws-1",
+      configKey: cfgKey,
+      bridge: { label: "v1" },
+      onTrafficEntry: (e) => emitted1.push(e.summary),
+      createRuntime: () => {
+        createdCount += 1
+        return {
+          client: makeFakeClient(`c${createdCount}`),
+          traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+        }
+      },
+    })
+
+    expect(acq1.reused).toBe(false)
+    expect(createdCount).toBe(1)
+
+    // Simulate active mid-turn work + traffic subscriber + pending approval state
+    const c1 = acq1.entry.client as any
+    c1.setBusy(true)
+    acq1.entry.traffic.subscribe("tui-1")
+    acq1.entry.activePendingBySession.set("ses_1", { sessionID: "ses_1", cascadeId: "cas_1" })
+    acq1.entry.sharedSyncState.activeAbortBySession.set("ses_1", () => {})
+
+    // Simulate OpenCode reloading the plugin: old cleanup() calls release()
+    acq1.release()
+    expect(c1.getCloseCount()).toBe(0)
+    expect(c1.isClosed()).toBe(false)
+
+    // 10ms later, new setup() calls acquire() for the same workspace & config
+    await new Promise((r) => setTimeout(r, 10))
+    const acq2 = pool.acquire({
+      workspaceDir: "/tmp/pool-ws-1",
+      configKey: cfgKey,
+      bridge: { label: "v2" },
+      onTrafficEntry: (e) => emitted2.push(e.summary),
+      createRuntime: () => {
+        createdCount += 1
+        return {
+          client: makeFakeClient(`c${createdCount}`),
+          traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+        }
+      },
+    })
+
+    expect(acq2.reused).toBe(true)
+    expect(createdCount).toBe(1)
+    expect(acq2.entry.client).toBe(acq1.entry.client)
+    expect(acq2.entry.bridge.current.label).toBe("v2")
+    expect(acq2.entry.activePendingBySession.get("ses_1")?.cascadeId).toBe("cas_1")
+    expect(acq2.entry.sharedSyncState.activeAbortBySession.has("ses_1")).toBe(true)
+
+    // Traffic emitted after reload routes cleanly to v2's RPC emitter (not disposed v1)
+    acq2.entry.traffic.recordAiSdkInteraction({
+      modelId: "default",
+      sessionID: "ses_1",
+      cascadeId: "cas_1",
+      phase: "resolved",
+      interactionType: "steer",
+      title: "after-reload",
+      summary: "after-reload",
+    })
+    expect(emitted1).toEqual([])
+    expect(emitted2).toEqual(["after-reload"])
+
+    // Even past the original grace period, reused entry remains open
+    await new Promise((r) => setTimeout(r, 90))
+    expect(c1.getCloseCount()).toBe(0)
+
+    c1.setBusy(false)
+    acq2.release({ immediateIfIdle: true })
+    expect(c1.getCloseCount()).toBe(1)
+  })
+
+  test("overlapping reload (acquire v2 before release v1) preserves v2 ownership without closing", async () => {
+    const pool = createWorkspaceRuntimePool({ graceCloseMs: 20 })
+    const cfgKey = buildWorkspaceConfigKey({ workspaceDir: "/tmp/pool-overlap", acpCodeStamp: "v1" })
+    const emitted2: string[] = []
+
+    const acq1 = pool.acquire({
+      workspaceDir: "/tmp/pool-overlap",
+      configKey: cfgKey,
+      bridge: { label: "v1" },
+      onTrafficEntry: () => {},
+      createRuntime: () => ({
+        client: makeFakeClient("c1"),
+        traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+      }),
+    })
+    const acq2 = pool.acquire({
+      workspaceDir: "/tmp/pool-overlap",
+      configKey: cfgKey,
+      bridge: { label: "v2" },
+      onTrafficEntry: (e) => emitted2.push(e.summary),
+      createRuntime: () => ({
+        client: makeFakeClient("c2"),
+        traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+      }),
+    })
+
+    expect(acq2.reused).toBe(true)
+    acq2.entry.traffic.subscribe("tui-2")
+    // Old cleanup() runs AFTER new setup()
+    acq1.release()
+
+    await new Promise((r) => setTimeout(r, 40))
+    expect((acq2.entry.client as any).getCloseCount()).toBe(0)
+    acq2.entry.traffic.recordAiSdkInteraction({
+      modelId: "default",
+      phase: "resolved",
+      interactionType: "steer",
+      title: "still-v2",
+      summary: "still-v2",
+    })
+    expect(emitted2).toEqual(["still-v2"])
+
+    await pool.closeAllNow()
+  })
+
+  test("retires old client on config/code change without killing an in-flight turn, closing once idle", async () => {
+    const pool = createWorkspaceRuntimePool({ graceCloseMs: 50 })
+    const cfgV1 = buildWorkspaceConfigKey({ workspaceDir: "/tmp/pool-retire", acpCodeStamp: "stamp-1" })
+    const cfgV2 = buildWorkspaceConfigKey({ workspaceDir: "/tmp/pool-retire", acpCodeStamp: "stamp-2" })
+
+    const acq1 = pool.acquire({
+      workspaceDir: "/tmp/pool-retire",
+      configKey: cfgV1,
+      bridge: { label: "v1" },
+      createRuntime: () => ({
+        client: makeFakeClient("old"),
+        traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+      }),
+    })
+    const oldClient = acq1.entry.client as any
+    oldClient.setBusy(true)
+
+    // Old plugin releases during reload, then new plugin acquires with changed config/code
+    acq1.release()
+    const acq2 = pool.acquire({
+      workspaceDir: "/tmp/pool-retire",
+      configKey: cfgV2,
+      bridge: { label: "v2" },
+      createRuntime: () => ({
+        client: makeFakeClient("new"),
+        traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+      }),
+    })
+
+    expect(acq2.reused).toBe(false)
+    expect((acq2.entry.client as any).tag).toBe("new")
+    // Old client MUST NOT be closed while its in-flight turn is still running!
+    expect(oldClient.getCloseCount()).toBe(0)
+    expect(oldClient.isClosed()).toBe(false)
+
+    // The instant the old turn finishes, the retired old client closes cleanly
+    oldClient.setBusy(false)
+    expect(oldClient.getCloseCount()).toBe(1)
+    expect(oldClient.isClosed()).toBe(true)
+
+    await pool.closeAllNow()
+  })
+
+  test("evicts truly closed workspaces after graceCloseMs once idle, but never interrupts an active turn", async () => {
+    const pool = createWorkspaceRuntimePool({ graceCloseMs: 25 })
+    const cfgKey = buildWorkspaceConfigKey({ workspaceDir: "/tmp/pool-evict", acpCodeStamp: "v1" })
+
+    const acq = pool.acquire({
+      workspaceDir: "/tmp/pool-evict",
+      configKey: cfgKey,
+      bridge: { label: "v1" },
+      createRuntime: () => ({
+        client: makeFakeClient("evict-me"),
+        traffic: new TrafficStore({ reaperIntervalMs: 0 }),
+      }),
+    })
+    const c = acq.entry.client as any
+    c.setBusy(true)
+    acq.release()
+
+    // Even after graceCloseMs expires, active turn keeps client alive
+    await new Promise((r) => setTimeout(r, 50))
+    expect(c.getCloseCount()).toBe(0)
+    expect(pool.liveEntryCount()).toBe(1)
+
+    // Once the active turn finishes, evicted workspace closes automatically
+    c.setBusy(false)
+    expect(c.getCloseCount()).toBe(1)
+    expect(pool.liveEntryCount()).toBe(0)
+    expect(pool.activeEntryCount()).toBe(0)
   })
 })
 

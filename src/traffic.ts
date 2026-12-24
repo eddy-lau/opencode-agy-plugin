@@ -417,8 +417,8 @@ export class TrafficStore {
   private readonly maxPayloadChars: number
   private readonly leaseTtlMs: number
   private readonly nowFn: () => number
-  private readonly resolveSessionId?: (cascadeId: string) => string | undefined
-  private readonly onEntry?: (entry: RpcTrafficEntry) => void
+  private resolveSessionId?: (cascadeId: string) => string | undefined
+  private onEntry?: (entry: RpcTrafficEntry) => void
   private readonly sessionContext = new AsyncLocalStorage<string>()
   private readonly subscribers = new Map<string, number>()
   private readonly pendingNewSessionSeqByRpcId = new Map<string, number>()
@@ -448,6 +448,18 @@ export class TrafficStore {
 
   currentSessionId(): string | undefined {
     return this.sessionContext.getStore()
+  }
+
+  setHandlers(handlers: {
+    resolveSessionId?: (cascadeId: string) => string | undefined
+    onEntry?: (entry: RpcTrafficEntry) => void
+  }): void {
+    if ("resolveSessionId" in handlers) {
+      this.resolveSessionId = handlers.resolveSessionId
+    }
+    if ("onEntry" in handlers) {
+      this.onEntry = handlers.onEntry
+    }
   }
 
   subscribe(clientId: string): { ok: boolean; leaseMs: number } {

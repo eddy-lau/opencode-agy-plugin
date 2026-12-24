@@ -49,6 +49,10 @@ import {
 } from "./rpc.ts"
 import { SessionMap } from "./session-map.ts"
 import { TrafficStore } from "./traffic.ts"
+import {
+  buildWorkspaceConfigKey,
+  getGlobalWorkspaceRuntimePool,
+} from "./workspace-pool.ts"
 
 type RpcErrorType =
   | "gateway_offline"
@@ -193,8 +197,10 @@ export function registerLiveAgySdk(
 
   const resolveLiveSdk = (workspaceHeader?: string): AgyProviderSdk => {
     if (workspaceHeader) {
-      const byHeader = registry.byDir.get(canonicalizePath(workspaceHeader))
+      const headerDir = canonicalizePath(workspaceHeader)
+      const byHeader = registry.byDir.get(headerDir)
       if (byHeader) return byHeader
+      if (headerDir === canonicalDir) return sdk
     }
     return registry.byDir.get(canonicalDir) ?? registry.latest ?? sdk
   }
@@ -387,8 +393,6 @@ export default Plugin.define({
     const sessionMap = new SessionMap(configuredSessionMapPath ? { filePath: configuredSessionMapPath } : {})
     const interactionHost = createInteractionHost(ctx)
 
-    // TrajectoryId lookup cache populated from session lists (fallback for interaction payloads)
-    const trajectoryIdByCascade = new Map<string, string>()
     // Sessions flagged by `session.hook("context")` or `sessionAttachNative` for sync / replay / steer turns
     const pendingIosSync = new Set<string>()
     const pendingHistoryReplay = new Set<string>()
@@ -398,15 +402,8 @@ export default Plugin.define({
     const steeredTextsBySession = new Map<string, string[]>()
     const steeredPromptInFlight = new Set<string>()
     const inFlightForksBySession = new Map<string, Promise<void>>()
-    // Explicit `/agy-mode` and `/agy-effort` selections queued before turn 1 creates an ACP session
-    const pendingModeBySession = new Map<string, string>()
-    const pendingThoughtLevelBySession = new Map<string, string>()
     // Read-only snapshot of OpenCode MCP servers when `forwardMcpServers: true` is opted in
     let cachedOpenCodeMcps: AcpMcpServer[] = []
-    // Live pending interactions / plan-proceed prompts active on native OpenCode sessions
-    const activePendingBySession = new Map<string, RpcPendingInteractionState>()
-    // Live effective context limits observed from `agy`'s `contextMeter.maxTokens` (e.g. 512k vs 1M catalog max)
-    const observedContextLimitByModel = new Map<string, number>()
     const appliedContextLimitByModel = new Map<string, number>()
     let providerTransformReady = false
     let providerReloadInFlight = false
@@ -414,6 +411,79 @@ export default Plugin.define({
     let commandTransformReady = false
     let commandReloadInFlight = false
     let commandReloadQueued = false
+
+    let registration: Awaited<ReturnType<typeof ctx.rpc.register<typeof AgyRpc>>> | null = null
+    const cleanups: Array<() => Promise<void> | void> = []
+
+    interface LiveWorkspaceBridge {
+      awaitPendingFork: (sessionID: string) => Promise<void>
+      isSubagentSession: (sessionID: string) => Promise<boolean>
+      handleInteraction: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleInteraction"]>
+      handleProceed: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["handleProceed"]>
+      onSessionBound: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onSessionBound"]>
+      onTitleDiscovered: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onTitleDiscovered"]>
+      consumePendingMode: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["consumePendingMode"]>
+      onModeChanged: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onModeChanged"]>
+      consumePendingThoughtLevel: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["consumePendingThoughtLevel"]>
+      onThoughtLevelChanged: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onThoughtLevelChanged"]>
+      onContextMeterObserved: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onContextMeterObserved"]>
+      onInteractionPending: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onInteractionPending"]>
+      onInteractionCleared: NonNullable<Parameters<typeof createAgyProviderSdk>[0]["onInteractionCleared"]>
+    }
+
+    const mcpServersGetter = configuredForwardMcpServers ? () => cachedOpenCodeMcps : undefined
+    const workspaceConfigKey = buildWorkspaceConfigKey({
+      workspaceDir: defaultDir,
+      agyBin: configuredAgyBin,
+      sandbox: configuredSandbox,
+      processPerSession: configuredProcessPerSession,
+      dangerouslySkipPermissions: configuredDangerouslySkipPermissions,
+      addDirs: configuredAddDirs,
+      agent: configuredAgent,
+      logFile: configuredLogFile,
+      disableTelemetry: configuredDisableTelemetry,
+    })
+
+    const acquired = getGlobalWorkspaceRuntimePool().acquire<LiveWorkspaceBridge>({
+      workspaceDir: defaultDir,
+      configKey: workspaceConfigKey,
+      mcpServers: mcpServersGetter,
+      resolveSessionId: (cascadeId) => sessionMap.getByCascade(cascadeId)?.sessionID,
+      onTrafficEntry: (entry) => {
+        void registration?.events
+          .emit("traffic.entry", { entry } as unknown as Record<string, unknown>)
+          .catch(() => {})
+      },
+      createRuntime: () => {
+        const trafficStore = new TrafficStore({
+          resolveSessionId: (cascadeId) => sessionMap.getByCascade(cascadeId)?.sessionID,
+        })
+        const acpClient = createAgyServerClient({
+          agyBin: configuredAgyBin,
+          cwd: defaultDir,
+          sandbox: configuredSandbox,
+          processPerSession: configuredProcessPerSession,
+          dangerouslySkipPermissions: configuredDangerouslySkipPermissions,
+          ...(configuredAddDirs && configuredAddDirs.length > 0 ? { addDirs: configuredAddDirs } : {}),
+          ...(configuredAgent ? { agent: configuredAgent } : {}),
+          ...(configuredLogFile ? { logFile: configuredLogFile } : {}),
+          disableTelemetry: configuredDisableTelemetry,
+          ...(mcpServersGetter ? { mcpServers: mcpServersGetter } : {}),
+          traffic: trafficStore,
+        })
+        return { client: acpClient, traffic: trafficStore }
+      },
+    })
+
+    const runtime = acquired.entry
+    const client = runtime.client
+    const traffic = runtime.traffic
+    // Pooled workspace state surviving OpenCode hot reloads (so in-flight turns never lose state)
+    const trajectoryIdByCascade = runtime.trajectoryIdByCascade
+    const pendingModeBySession = runtime.pendingModeBySession
+    const pendingThoughtLevelBySession = runtime.pendingThoughtLevelBySession
+    const activePendingBySession = runtime.activePendingBySession
+    const observedContextLimitByModel = runtime.observedContextLimitByModel
 
     const syncObservedContextLimit = (modelId: string, maxTokens: number) => {
       const cleanId = modelId.trim() || AGY_DEFAULT_MODEL_ID
@@ -437,32 +507,6 @@ export default Plugin.define({
           }
         })
     }
-
-    let registration: Awaited<ReturnType<typeof ctx.rpc.register<typeof AgyRpc>>> | null = null
-    const cleanups: Array<() => Promise<void> | void> = []
-
-    const traffic = new TrafficStore({
-      resolveSessionId: (cascadeId) => sessionMap.getByCascade(cascadeId)?.sessionID,
-      onEntry: (entry) => {
-        void registration?.events
-          .emit("traffic.entry", { entry } as unknown as Record<string, unknown>)
-          .catch(() => {})
-      },
-    })
-
-    const client = createAgyServerClient({
-      agyBin: configuredAgyBin,
-      cwd: defaultDir,
-      sandbox: configuredSandbox,
-      processPerSession: configuredProcessPerSession,
-      dangerouslySkipPermissions: configuredDangerouslySkipPermissions,
-      ...(configuredAddDirs && configuredAddDirs.length > 0 ? { addDirs: configuredAddDirs } : {}),
-      ...(configuredAgent ? { agent: configuredAgent } : {}),
-      ...(configuredLogFile ? { logFile: configuredLogFile } : {}),
-      disableTelemetry: configuredDisableTelemetry,
-      ...(configuredForwardMcpServers ? { mcpServers: () => cachedOpenCodeMcps } : {}),
-      traffic,
-    })
 
     function resolveDir(explicit?: string): string {
       const target = typeof explicit === "string" && explicit.trim() ? explicit.trim() : defaultDir
@@ -495,11 +539,7 @@ export default Plugin.define({
       return out
     }
 
-    const cleanup = async () => {
-      traffic.dispose()
-      activePendingBySession.clear()
-      pendingModeBySession.clear()
-      pendingThoughtLevelBySession.clear()
+    const cleanup = async (opts?: { setupFailed?: boolean }) => {
       for (const fn of cleanups.splice(0).reverse()) {
         try {
           await fn()
@@ -509,7 +549,9 @@ export default Plugin.define({
         await registration.dispose().catch(() => {})
         registration = null
       }
-      await client.close().catch(() => {})
+      // Keep the pooled `agy acp` subprocess & traffic alive across hot reloads;
+      // the pool gracefully drains/closes idle workspaces after the grace period.
+      acquired.release({ immediateIfIdle: Boolean(opts?.setupFailed && !acquired.reused) })
     }
 
     try {
@@ -564,11 +606,7 @@ export default Plugin.define({
         return job
       }
 
-      const sdk = createAgyProviderSdk({
-        client,
-        sessionMap,
-        workspaceDir: defaultDir,
-        traffic,
+      runtime.bridge.current = {
         awaitPendingFork: async (sid) => {
           await inFlightForksBySession.get(sid)?.catch(() => {})
         },
@@ -648,6 +686,27 @@ export default Plugin.define({
           if (previousKey) eventPayload.previousKey = previousKey
           void registration?.events.emit("approval.cleared", eventPayload).catch(() => {})
         },
+      }
+
+      const sdk = createAgyProviderSdk({
+        client,
+        sessionMap,
+        workspaceDir: defaultDir,
+        traffic,
+        sharedSyncState: runtime.sharedSyncState,
+        awaitPendingFork: (sid) => runtime.bridge.current.awaitPendingFork(sid),
+        isSubagentSession: (sessionID) => runtime.bridge.current.isSubagentSession(sessionID),
+        handleInteraction: (args) => runtime.bridge.current.handleInteraction(args),
+        handleProceed: (args) => runtime.bridge.current.handleProceed(args),
+        onSessionBound: (info) => runtime.bridge.current.onSessionBound(info),
+        onTitleDiscovered: (info) => runtime.bridge.current.onTitleDiscovered(info),
+        consumePendingMode: (sessionID) => runtime.bridge.current.consumePendingMode(sessionID),
+        onModeChanged: (info) => runtime.bridge.current.onModeChanged(info),
+        consumePendingThoughtLevel: (sessionID) => runtime.bridge.current.consumePendingThoughtLevel(sessionID),
+        onThoughtLevelChanged: (info) => runtime.bridge.current.onThoughtLevelChanged(info),
+        onContextMeterObserved: (info) => runtime.bridge.current.onContextMeterObserved(info),
+        onInteractionPending: (info) => runtime.bridge.current.onInteractionPending(info),
+        onInteractionCleared: (info) => runtime.bridge.current.onInteractionCleared(info),
         log: (message) => {
           console.log(`[agy.tui.server] ${message}`)
         },
@@ -2233,9 +2292,9 @@ export default Plugin.define({
         },
       })
 
-      return cleanup
+      return () => cleanup()
     } catch (err) {
-      await cleanup()
+      await cleanup({ setupFailed: true })
       throw err
     }
   },

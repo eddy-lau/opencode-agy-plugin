@@ -788,7 +788,7 @@ export class AcpSessionStore {
       this._mergeTurnUsage(sess, usage);
     }
 
-    if (error) {
+    if (error && !sess.restarting) {
       const errText = redactText(error?.message || String(error));
       sess.lastError = errText;
       sess.messages.push({
@@ -1334,6 +1334,12 @@ export class AcpSessionStore {
     for (const [sessionId, sess] of this.sessions) {
       sess.loaded = false;
       sess.loading = false;
+      if (sess.restarting) {
+        sess.isBusy = false;
+        sess.activePromptCount = 0;
+        sess.pendingPermissions = [];
+        continue;
+      }
       if (sess.isBusy || sess.pendingPermissions.length > 0) {
         sess.isBusy = false;
         sess.activePromptCount = 0;

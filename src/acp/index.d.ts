@@ -428,6 +428,12 @@ export interface GatewayClient {
   agyBin: string;
   transport: "acp";
   isConnected(): boolean;
+  isClosed?(): boolean;
+  hasActiveTurns?(): boolean;
+  onIdle?(listener: () => void): () => void;
+  setWireEventListener?(listener: ((event: AcpWireEvent) => void) | null | undefined): void;
+  setMcpServersSource?(source: AcpMcpServer[] | (() => AcpMcpServer[]) | undefined): void;
+  terminateSync?(): void;
   getDangerouslySkipPermissions(): boolean;
   getPendingDangerouslySkipPermissions?(): boolean | null;
   setDangerouslySkipPermissions(enabled: boolean): Promise<{ skipPermissions: boolean; restarted: boolean }>;

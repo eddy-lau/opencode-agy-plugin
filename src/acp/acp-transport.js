@@ -148,8 +148,31 @@ export class AcpTransport {
     }
   }
 
+  setWireEventListener(listener) {
+    this.onWireEvent = typeof listener === "function" ? listener : null;
+  }
+
   isConnected() {
     return Boolean(this.proc && !this.proc.killed && this.initialized && !this.closed);
+  }
+
+  isClosed() {
+    return Boolean(this.closed);
+  }
+
+  /**
+   * Best-effort synchronous SIGTERM for `process.on("exit")` cleanup so no
+   * child `agy acp` process outlives the host process.
+   */
+  terminateSync() {
+    const child = this.proc;
+    if (child && !child.killed) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
   }
 
   /**

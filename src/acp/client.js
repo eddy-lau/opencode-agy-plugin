@@ -50,7 +50,7 @@ export function createAcpClient(options = {}) {
   const configuredAddDirs = Array.isArray(options.addDirs)
     ? [...new Set(options.addDirs.map((d) => String(d || "").trim()).filter(Boolean).map((d) => canonicalizePath(d)))]
     : [];
-  const mcpServersSource = options.mcpServers;
+  let mcpServersSource = options.mcpServers;
   const execFileFn =
     options.execFileFn ||
     ((file, args, opts) =>
@@ -80,6 +80,7 @@ export function createAcpClient(options = {}) {
   let settingsReloadInFlight = null;
   let pendingSkipPermissions = null;
   const skipPermissionsListeners = new Set();
+  const idleListeners = new Set();
 
   function isWaitingForPermissionError(err) {
     const msg = String(err?.message || err || "");
@@ -184,6 +185,7 @@ export function createAcpClient(options = {}) {
     },
     onDisconnect(reason) {
       store.markDisconnected(reason);
+      notifyIdleIfNeeded();
     },
   });
 
@@ -243,6 +245,37 @@ export function createAcpClient(options = {}) {
       if (sess.isBusy || sess.restarting || sess.pendingPermissions.length > 0) return true;
     }
     return false;
+  }
+
+  function hasActiveTurns() {
+    return activeTurnPromisesBySession.size > 0 || hasAnyBusySession();
+  }
+
+  function notifyIdleIfNeeded() {
+    if (idleListeners.size === 0 || hasActiveTurns()) return;
+    for (const fn of [...idleListeners]) {
+      try {
+        fn();
+      } catch {
+        // ignore observer errors
+      }
+    }
+  }
+
+  function onIdle(listener) {
+    if (typeof listener !== "function") return () => {};
+    idleListeners.add(listener);
+    return () => {
+      idleListeners.delete(listener);
+    };
+  }
+
+  function setWireEventListener(listener) {
+    transport.setWireEventListener(listener);
+  }
+
+  function setMcpServersSource(source) {
+    mcpServersSource = source;
   }
 
   function hasOtherBusySession(excludeCascadeId) {
@@ -415,6 +448,7 @@ export function createAcpClient(options = {}) {
       };
     } finally {
       store.setSessionRestarting(cascadeId, false);
+      notifyIdleIfNeeded();
     }
   }
 
@@ -619,6 +653,7 @@ export function createAcpClient(options = {}) {
         throw err;
       } finally {
         untrack();
+        notifyIdleIfNeeded();
       }
     })();
 
@@ -1351,6 +1386,7 @@ export function createAcpClient(options = {}) {
       if (inFlightStops.get(cascadeId) === stopPromise) {
         inFlightStops.delete(cascadeId);
       }
+      notifyIdleIfNeeded();
     });
 
     inFlightStops.set(cascadeId, stopPromise);
@@ -1368,6 +1404,7 @@ export function createAcpClient(options = {}) {
       }
     }
     store.markSessionClosed(cascadeId);
+    notifyIdleIfNeeded();
     return { cascadeId, closed: true };
   }
 
@@ -1394,6 +1431,7 @@ export function createAcpClient(options = {}) {
     knownCwdBySession.delete(cascadeId);
     knownTitleBySession.delete(cascadeId);
     store.markSessionDeleted(cascadeId, "deleted via agy conversations clean");
+    notifyIdleIfNeeded();
     return { cascadeId, deleted: true };
   }
 
@@ -1413,10 +1451,19 @@ export function createAcpClient(options = {}) {
     return transport.isConnected();
   }
 
+  function isClosed() {
+    return transport.isClosed();
+  }
+
+  function terminateSync() {
+    transport.terminateSync();
+  }
+
   async function close() {
     pendingSkipPermissions = null;
     settingsReloadPending = false;
     skipPermissionsListeners.clear();
+    idleListeners.clear();
     await transport.close();
   }
 
@@ -1424,6 +1471,12 @@ export function createAcpClient(options = {}) {
     agyBin,
     transport: "acp",
     isConnected,
+    isClosed,
+    hasActiveTurns,
+    onIdle,
+    setWireEventListener,
+    setMcpServersSource,
+    terminateSync,
     getDangerouslySkipPermissions,
     getPendingDangerouslySkipPermissions,
     setDangerouslySkipPermissions,

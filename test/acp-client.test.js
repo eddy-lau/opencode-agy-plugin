@@ -1942,4 +1942,74 @@ describe("official agy acp client & push watcher", () => {
     unsub();
     await client.close();
   });
+
+  test("exposes hasActiveTurns, onIdle, isClosed, and hot-swappable wire/MCP hooks for reload handoff", async () => {
+    let resolveTurn = null;
+    const seenMcpCounts = [];
+    const harness = createMockAcpHarness({
+      "session/new": async (params) => {
+        seenMcpCounts.push(Array.isArray(params?.mcpServers) ? params.mcpServers.length : -1);
+        return {
+          sessionId: `sess-handoff-${seenMcpCounts.length}`,
+          models: { currentModelId: "gemini-4-neon-high", availableModels: [] },
+          modes: { currentModeId: "default", availableModes: [] },
+        };
+      },
+      "session/prompt": async () =>
+        new Promise((resolve) => {
+          resolveTurn = () => resolve({ stopReason: "end_turn" });
+        }),
+    });
+
+    const wire1 = [];
+    const wire2 = [];
+    const client = createAcpClient({
+      agyBin: "/usr/local/bin/agy",
+      spawnFn: harness.spawnFn,
+      mcpServers: () => [{ name: "m1", command: "node", args: [], env: [] }],
+      onWireEvent: (ev) => wire1.push(ev),
+    });
+
+    expect(client.isClosed()).toBe(false);
+    expect(client.hasActiveTurns()).toBe(false);
+
+    let idleCount = 0;
+    const unsubIdle = client.onIdle(() => {
+      idleCount += 1;
+    });
+
+    const created = await client.createSession({ workspaceDir: "/tmp", prompt: "Long task" });
+    expect(seenMcpCounts).toEqual([1]);
+    expect(client.hasActiveTurns()).toBe(true);
+    expect(idleCount).toBe(0);
+    expect(wire1.length).toBeGreaterThan(0);
+
+    for (let i = 0; i < 40 && !resolveTurn; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(typeof resolveTurn).toBe("function");
+
+    // Hot-swap wire listener and MCP server source mid-turn (simulating plugin reload)
+    const wire1Before = wire1.length;
+    client.setWireEventListener((ev) => wire2.push(ev));
+    client.setMcpServersSource(() => [
+      { name: "m1", command: "node", args: [], env: [] },
+      { name: "m2", command: "node", args: [], env: [] },
+    ]);
+
+    resolveTurn();
+    await created.turnPromise;
+
+    expect(client.hasActiveTurns()).toBe(false);
+    expect(idleCount).toBe(1);
+    expect(wire1.length).toBe(wire1Before);
+    expect(wire2.length).toBeGreaterThan(0);
+
+    await client.createSession({ workspaceDir: "/tmp" });
+    expect(seenMcpCounts).toEqual([1, 2]);
+
+    unsubIdle();
+    await client.close();
+    expect(client.isClosed()).toBe(true);
+  });
 });
