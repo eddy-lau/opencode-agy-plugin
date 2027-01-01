@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { GatewayError, classifyAcpError } from "./errors.js";
 import { redactText, resolveAgyBin, sanitizeAcpChildEnv } from "./url.js";
 
-const CLIENT_INFO_VERSION = "0.2.0";
+const CLIENT_INFO_VERSION = "1.0.0";
 
 /**
  * @typedef {{

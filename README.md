@@ -6,6 +6,7 @@
 
 Zero third-party gateway daemons · Zero OAuth scraping · Zero client-side auto-approval · First-class Herdr compatibility
 
+[![Release](https://img.shields.io/github/v/release/eddy-lau/opencode-agy-plugin?label=stable&color=10b981)](https://github.com/eddy-lau/opencode-agy-plugin/releases/latest)
 [![CI](https://github.com/eddy-lau/opencode-agy-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/eddy-lau/opencode-agy-plugin/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenCode V2 Plugin](https://img.shields.io/badge/OpenCode-V2%20Plugin-111827)](docs/getting-started.md)
@@ -80,16 +81,18 @@ Pair `opencode-agy-plugin` with **[`opencode-file-viewer`](https://github.com/ed
 - **Antigravity CLI (`agy`)** installed and signed in (`agy --version`; sign in via `agy`, `agy acp --login`, or `/agy-login`).
 - **OpenCode V2** and **Bun**.
 
-### One-Line Install (Recommended)
+### One-Line Install — Stable Release (Recommended)
+
+Installs the latest **[stable release](https://github.com/eddy-lau/opencode-agy-plugin/releases/latest)** automatically (re-run the same command anytime to upgrade to a newer stable release):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash
 ```
 
 Want rich native Markdown, Tree-sitter, PNG, PDF, and Office rendering for `/artifact`? Include the companion [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) plugin in the same one-liner:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer
 ```
 
 ### Or Ask Your AI Agent to Install It
@@ -97,17 +100,17 @@ curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/i
 Paste this into OpenCode, Antigravity (`agy`), Claude Code, or any coding agent:
 
 ```text
-Install opencode-agy-plugin for OpenCode using:
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+Install the latest stable release of opencode-agy-plugin for OpenCode using:
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer
 Then verify `agy --version`, check that there are no duplicate plugin entries between ~/.config/opencode/plugins/ and ~/.config/opencode/opencode.json, and restart OpenCode (`opencode service restart`).
 ```
 
 <details>
 <summary><b>Alternative install methods (OpenCode CLI, plugin options, local dev, uninstall)</b></summary>
 
-**Via OpenCode CLI:**
+**Via OpenCode CLI (pinned to the latest [stable release tag](https://github.com/eddy-lau/opencode-agy-plugin/releases/latest)):**
 ```bash
-opencode plugin add github:eddy-lau/opencode-agy-plugin
+opencode plugin add github:eddy-lau/opencode-agy-plugin#v1.0.0
 opencode plugin add github:eddy-lau/opencode-file-viewer   # optional companion
 opencode service restart
 ```
@@ -117,7 +120,7 @@ opencode service restart
 {
   "plugins": [
     {
-      "package": "github:eddy-lau/opencode-agy-plugin",
+      "package": "github:eddy-lau/opencode-agy-plugin#v1.0.0",
       "options": {
         "sandbox": false,
         "addDirs": ["/path/to/shared-lib"]
@@ -139,7 +142,7 @@ ln -sfn "$PWD" ~/.config/opencode/plugins/opencode-agy-plugin
 
 **Uninstall:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --uninstall
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --uninstall
 ```
 
 </details>

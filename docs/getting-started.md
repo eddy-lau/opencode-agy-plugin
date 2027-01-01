@@ -18,21 +18,24 @@ This guide walks through prerequisites, installing `opencode-agy-plugin`, option
 
 Choose **one** of the installation methods below.
 
-### Option A: One-Line `curl` Installer (Recommended)
+### Option A: One-Line `curl` Installer — Stable Release (Recommended)
+
+Installs the latest **[stable GitHub Release](https://github.com/eddy-lau/opencode-agy-plugin/releases/latest)** automatically (never unreleased `main`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash
 ```
 
 To also install the companion [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) plugin for rich `/artifact` viewing:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer
 ```
 
-The installer automatically uses `opencode plugin add` when OpenCode is available (falling back cleanly to `~/.config/opencode/plugins/opencode-agy-plugin`), checks for `agy`, and restarts the OpenCode background service. Useful flags:
+The installer automatically resolves the latest stable release tag, uses `opencode plugin add github:eddy-lau/opencode-agy-plugin#<tag>` when OpenCode is available (replacing any older tag cleanly and falling back to `~/.config/opencode/plugins/opencode-agy-plugin`), checks for `agy`, and restarts the OpenCode background service. Useful flags:
 - `--method <auto|opencode|dir>` — force OpenCode's native plugin manager or a direct checkout under `~/.config/opencode/plugins/`
-- `--ref <branch|tag>` — pin a specific branch or tag
+- `--ref <tag|branch>` — pin a specific git tag or branch (default: latest stable release)
+- `--edge` — install unreleased development HEAD from `main`
 - `--no-restart` — skip `opencode service restart`
 - `--uninstall` — cleanly remove the plugin
 
@@ -40,28 +43,30 @@ The installer automatically uses `opencode plugin add` when OpenCode is availabl
 
 If you are already inside OpenCode, Antigravity (`agy`), Claude Code, or another terminal coding agent, paste one of the prompts below.
 
-**Standard install (with companion `opencode-file-viewer`):**
+**Standard stable install (with companion `opencode-file-viewer`):**
 
 ```text
-Install opencode-agy-plugin for OpenCode by running:
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+Install the latest stable release of opencode-agy-plugin for OpenCode by running:
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer
 After running the installer, verify `agy --version` is available, check for any duplicate entries between ~/.config/opencode/plugins/ and ~/.config/opencode/opencode.json, and confirm OpenCode restarted cleanly.
 ```
 
 *(Omit `--with-file-viewer` if you only want `opencode-agy-plugin` with the built-in `ArtifactPane`.)*
 
-**Install with custom plugin options (e.g. `addDirs`, `sandbox`, `forwardMcpServers`):**
+**Stable install with custom plugin options (e.g. `addDirs`, `sandbox`, `forwardMcpServers`):**
 
 ```text
-Install opencode-agy-plugin (and opencode-file-viewer) using `opencode plugin add github:eddy-lau/opencode-agy-plugin` and `opencode plugin add github:eddy-lau/opencode-file-viewer`, then read https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/docs/configuration.md and upgrade the `github:eddy-lau/opencode-agy-plugin` entry in ~/.config/opencode/opencode.json to `{ "package", "options" }` with the options I need. Ensure there is no conflicting directory or symlink in ~/.config/opencode/plugins/opencode-agy-plugin, verify `agy --version`, and run `opencode service restart`.
+Install the latest stable release of opencode-agy-plugin (and opencode-file-viewer) using:
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer --no-restart
+Then read https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/docs/configuration.md and upgrade the `github:eddy-lau/opencode-agy-plugin#<tag>` entry in ~/.config/opencode/opencode.json to `{ "package", "options" }` (preserving the installed stable tag) with the options I need. Ensure there is no conflicting directory or symlink in ~/.config/opencode/plugins/opencode-agy-plugin, verify `agy --version`, and run `opencode service restart`.
 ```
 
 ### Option C: OpenCode CLI (`opencode plugin add`)
 
-Install directly via OpenCode's built-in plugin manager (this caches the Git package and adds it to `~/.config/opencode/opencode.json`):
+Install a specific [stable release tag](https://github.com/eddy-lau/opencode-agy-plugin/releases/latest) directly via OpenCode's built-in plugin manager (this caches the Git package and adds it to `~/.config/opencode/opencode.json`):
 
 ```bash
-opencode plugin add github:eddy-lau/opencode-agy-plugin
+opencode plugin add github:eddy-lau/opencode-agy-plugin#v1.0.0
 ```
 
 To pass [optional plugin settings](configuration.md#plugin-options-opencodejson), upgrade the installed entry in `~/.config/opencode/opencode.json` to OpenCode V2's `{ "package", "options" }` object form:
@@ -70,7 +75,7 @@ To pass [optional plugin settings](configuration.md#plugin-options-opencodejson)
 {
   "plugins": [
     {
-      "package": "github:eddy-lau/opencode-agy-plugin",
+      "package": "github:eddy-lau/opencode-agy-plugin#v1.0.0",
       "options": {
         "sandbox": false,
         "addDirs": ["/path/to/shared-lib"],
@@ -114,13 +119,13 @@ Or run `/reload` inside an active OpenCode session.
 Installing **[`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer)** alongside `opencode-agy-plugin` upgrades `/artifact` automatically with **zero configuration and zero hard dependency**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eddy-lau/opencode-agy-plugin/main/install.sh | bash -s -- --with-file-viewer
+curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash -s -- --with-file-viewer
 ```
 
 Or via OpenCode CLI:
 
 ```bash
-opencode plugin add github:eddy-lau/opencode-agy-plugin
+opencode plugin add github:eddy-lau/opencode-agy-plugin#v1.0.0
 opencode plugin add github:eddy-lau/opencode-file-viewer
 ```
 
@@ -146,7 +151,11 @@ When both plugins are loaded:
 
 ## Updating
 
-- **Git install (`opencode.json`):** Update cached plugins via OpenCode's plugin refresh/restart workflow (`opencode service restart`).
+- **Stable release (recommended):** Re-run the stable one-line installer — it resolves the newest stable release tag and replaces your previous tag automatically:
+  ```bash
+  curl -fsSL https://github.com/eddy-lau/opencode-agy-plugin/releases/latest/download/install.sh | bash
+  ```
+- **Manual OpenCode CLI pin:** Remove the previous tag and add the new release tag, then restart (`opencode service restart`).
 - **Local symlink:**
   ```bash
   cd /path/to/opencode-agy-plugin

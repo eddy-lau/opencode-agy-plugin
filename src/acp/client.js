@@ -156,7 +156,7 @@ export function createAcpClient(options = {}) {
     logFile: options.logFile,
     disableTelemetry: Boolean(options.disableTelemetry),
     clientName: options.clientName || "opencode-agy-plugin",
-    clientVersion: options.clientVersion || "0.2.0",
+    clientVersion: options.clientVersion || "1.0.0",
     requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
     spawnFn: options.spawnFn,
     onWireEvent: options.onWireEvent,

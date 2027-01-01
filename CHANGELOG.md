@@ -6,13 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 ### Added
 - **Permission modal `⚠ Dangerously skip permissions` option**: immediately restarts `agy acp` with Google's official `--dangerously-skip-permissions` flag mid-turn, fast-resumes via `session/resume`, and continues seamlessly inside the same OpenCode turn with zero further prompts (falling back to deferred idle restart only if another concurrent session on the same subprocess is busy; live sidebar/footer TUI sync via `onSkipPermissionsChanged` and parity in `/agy-approve`, preserving zero client-side auto-approval).
 - **Artifact viewer (`/artifact`, alias `/agy-artifact`)** with read-only brain artifact browsing (`~/.gemini/antigravity-cli/brain/<cascadeId>/`), native `ArtifactPane` (styled/raw Markdown toggle, `n`/`p` switching, copy content/path, fullscreen), clickable `/agy-traffic · /artifact` sidebar row, and zero-dependency auto-integration with [`opencode-file-viewer`](https://github.com/eddy-lau/opencode-file-viewer) (`fileviewer.view`) when installed.
-- **One-line `curl` installer (`install.sh`)** supporting `opencode plugin add` (with automatic directory-checkout fallback), `--with-file-viewer`, `--method <auto|opencode|dir>`, `--ref`, `--no-restart`, and `--uninstall`.
-- **Public open-source launch & documentation hub**: revamped marketing `README.md` with live animated GIF demos (OpenCode TUI + Herdr lifecycle compatibility), dedicated documentation guides under `docs/`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub Issue/PR templates, and GitHub Actions CI.
+- **3-layer automatic ACP transport recovery**: (1) self-heals closed/stale ACP clients automatically before starting a turn (preserving flags such as `--dangerously-skip-permissions`), (2) auto-reconnects and retries your original prompt once if a transport error occurs before any tools or output run, and (3) auto-reconnects + resumes via `session/resume` on mid-turn disconnects after tools/output started and opens an interactive OpenCode `Questions` prompt (`Reconnect & continue` / `Stop here` / custom write-in).
+- **One-line stable `curl` installer (`install.sh`)**: installs the latest stable GitHub Release by default (supporting `opencode plugin add` with safe upgrade deduplication and directory-checkout fallback), `--with-file-viewer`, `--method <auto|opencode|dir>`, `--ref`, `--edge`, `--no-restart`, and `--uninstall`.
+- **Public open-source launch & documentation hub**: revamped marketing `README.md` with live animated GIF demos (OpenCode TUI + Herdr lifecycle compatibility), dedicated documentation guides under `docs/`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub Issue/PR templates, and GitHub Actions CI + release asset automation.
 
 ### Fixed
+- **Preserved live `agy acp` turns across OpenCode plugin reloads**: introduced process-wide `WorkspaceRuntimePool` (`src/workspace-pool.ts`) so server reloads (skill/config changes, `/reload`, plugin reconciliation) reuse warm `agy acp` subprocesses, keep in-flight turns running without `Error: ACP transport closed`, and preserve runtime `--dangerously-skip-permissions`.
+- **Preserved user-renamed OpenCode session titles** across subsequent `agy` turns instead of overwriting custom titles with upstream session names.
 - Bounded long multi-line and single-line permission/question prompts (`formatBoundedQuestionBlock`) so approval choices always stay visible inside OpenCode's `Questions` dock.
 - Compacted `prompt.footer.status` pill (`· agy` / `· !skip` while running) so OpenCode's working spinner stays visible on narrow split panes.
 - Collapsed paired optional `*_other` write-in elicitation fields into parent choice questions and added multi-select `type: "array"` (`items.anyOf`/`oneOf`/`enum`) routing.
