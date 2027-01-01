@@ -9,6 +9,13 @@
 - Keep runtime state outside repo (`~/.config/opencode-agy-plugin/`, `~/.gemini/antigravity-cli/`).
 - Validate changes with `bun test`, `bun run typecheck`, and `bun run tui`.
 
+# Repositories
+
+| Repo (path) | Remote | Purpose | Build/test | Own AGENTS.md |
+|---|---|---|---|---|
+| `.` | `git@github.com:eddy-lau/opencode-agy-plugin.git` | OpenCode V2 plugin for Antigravity CLI (`agy acp`) | `bun test`, `bun run typecheck`, `bun run tui` | yes |
+| `../opencode-file-viewer` | `git@github.com:eddy-lau/opencode-file-viewer.git` | Companion OpenCode V2 inline file-viewer plugin (used by `/artifact` handoff) | `bun run smoke`, `bun run tui` | yes |
+
 # Project memory
 
 - `docs/agents/handoff.md` — current state

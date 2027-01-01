@@ -1,5 +1,5 @@
 # Handoff
-> Last updated: 2026-12-24   By: agy
+> Last updated: 2026-12-25   By: agy
 
 ## State
 - Standalone OpenCode V2 plugin (`opencode-agy-plugin`), integrating directly with official Antigravity CLI (`agy acp`) over `stdio`:
@@ -10,6 +10,7 @@
   - Root `package.json`: exports `.`, `./tui`, `./rpc`, `./acp` for both local symlink and direct git plugin installs.
   - Herdr compatibility (primary goal): `agy/*` stays on OpenCode's native session route so Herdr's `herdr:opencode` v13 tracks `idle`/`working`/`blocked` + `ses_...` identity with full lifecycle hook authority; `sanitizeAcpChildEnv` strips `HERDR_*` from child `agy` processes (`spawnFn` and default `execFileFn`); `approval.cleared` + `/agy-approve` Path B keep OpenCode's form cache synced (cancelling stale forms first); verified 2026-12-20 (Herdr 0.9.5, opencode v13, antigravity-cli v4) and documented with upstream caveats in `docs/ecosystem-and-compliance.md`.
   - Public OSS launch & documentation hub (2026-12-23): revamped `README.md` into a marketing landing page with two live animated GIF demos (`docs/assets/demo.gif` + `docs/assets/herdr-demo.gif`, reproducible VHS tapes in `scripts/`), dedicated **Built for Herdr** and **`opencode-file-viewer`** companion sections, GitHub-native docs hub (`docs/README.md`, `getting-started.md`, `commands-and-shortcuts.md`, `configuration.md`, `architecture.md`, `ecosystem-and-compliance.md`), OSS community files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `.github/ISSUE_TEMPLATE/*`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/workflows/ci.yml`), public `package.json` metadata, `.serena/` gitignore, sanitized agent docs, and GitHub topics/homepage configured.
+- agent-sync 2026-12-25: AGENTS.md ok, handoff/decisions ok, global rules & 14/14 skills symlinked, 2 repos mapped (`.` + `../opencode-file-viewer`); MCP drift noted on `serena` & `chrome_devtools`.
 
 ## In flight
 - None.
