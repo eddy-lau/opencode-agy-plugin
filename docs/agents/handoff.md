@@ -1,5 +1,5 @@
 # Handoff
-> Last updated: 2026-12-25   By: agy
+> Last updated: 2027-01-02   By: agy
 
 ## State
 - Standalone OpenCode V2 plugin (`opencode-agy-plugin`), integrating directly with official Antigravity CLI (`agy acp`) over `stdio`:
@@ -11,6 +11,8 @@
   - Herdr compatibility (primary goal): `agy/*` stays on OpenCode's native session route so Herdr's `herdr:opencode` v13 tracks `idle`/`working`/`blocked` + `ses_...` identity with full lifecycle hook authority; `sanitizeAcpChildEnv` strips `HERDR_*` from child `agy` processes (`spawnFn` and default `execFileFn`); `approval.cleared` + `/agy-approve` Path B keep OpenCode's form cache synced (cancelling stale forms first); verified 2026-12-20 (Herdr 0.9.5, opencode v13, antigravity-cli v4) and documented with upstream caveats in `docs/ecosystem-and-compliance.md`.
   - Public OSS launch & documentation hub (2026-12-23): revamped `README.md` into a marketing landing page with two live animated GIF demos (`docs/assets/demo.gif` + `docs/assets/herdr-demo.gif`, reproducible VHS tapes in `scripts/`), dedicated **Built for Herdr** and **`opencode-file-viewer`** companion sections, GitHub-native docs hub (`docs/README.md`, `getting-started.md`, `commands-and-shortcuts.md`, `configuration.md`, `architecture.md`, `ecosystem-and-compliance.md`), OSS community files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `.github/ISSUE_TEMPLATE/*`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/workflows/ci.yml`), public `package.json` metadata, `.serena/` gitignore, sanitized agent docs, and GitHub topics/homepage configured.
 - agent-sync 2026-12-25: AGENTS.md ok, handoff/decisions ok, global rules & 14/14 skills symlinked, 2 repos mapped (`.` + `../opencode-file-viewer`); MCP drift noted on `serena` & `chrome_devtools`.
+- Stable release `v1.0.0` (2027-01-01, tag `v1.0.0` @ `3c971ae`): preserved user-renamed OpenCode session titles across `agy` turns (`1139481`), bumped version & ACP `clientVersion` to `1.0.0`, switched `install.sh` to resolve & install the latest stable GitHub Release tag by default (with upgrade deduplication, pinned `#tag` uninstall, and opt-in `--edge`), updated `README.md` / `docs/getting-started.md` / `docs/configuration.md` to always install via `releases/latest/download/install.sh` and pinned `#v1.0.0`, added `.github/workflows/release.yml` to auto-attach `install.sh` on published releases, and verified `114/114` unit tests + live isolated install/uninstall E2E.
+- agent-sync 2027-01-02: AGENTS.md ok, handoff/decisions ok, global rules & 14/14 skills symlinked, 0 project shadows, 2 repos mapped (`.` + `../opencode-file-viewer`); MCP drift remains on `chrome_devtools` & `serena` (3/5 matched).
 
 ## In flight
 - None.
